@@ -2,12 +2,17 @@
 
 **A full-screen Windows TUI for ETW metadata, safe session control, SQLite archives, and explainable network diagnostics.**
 
-PortSentinel 0.5.8 adds an ETW Session Guard that inventories active logger session names, separates PortSentinel-owned sessions from foreign sessions, records guarded-capture diagnostics, and provides explicitly confirmed cleanup for orphaned `PortSentinel-*` sessions only.
+PortSentinel 0.5.9 stabilizes the ETW Session Guard that inventories active logger session names, separates PortSentinel-owned sessions from foreign sessions, records guarded-capture diagnostics, and provides explicitly confirmed cleanup for registered orphan sessions only.
 
-## 0.5.8 highlights
+## 0.5.9 highlights
+
+- bounded event buffer and explicit loss counters;
+- mandatory checksum, package validation, backups and rollback on failed update;
+- regression tests in Windows CI;
+- active and unregistered ETW sessions are ineligible for cleanup.
 
 - active ETW session-name inventory;
-- ownership boundary between `PortSentinel-*` and foreign sessions;
+- ownership boundary between registered and unverified sessions;
 - a 15-second guarded capture with automatic SQLite persistence;
 - attempt, backend, fallback, session-count, and native-code diagnostics;
 - best-effort classification for access denied, name collision, resource limit, and unavailable-session failures;
@@ -19,7 +24,7 @@ PortSentinel 0.5.8 adds an ETW Session Guard that inventories active logger sess
 
 ## Safety boundary
 
-Cleanup applies an ownership filter before attach/stop and accepts only names beginning with `PortSentinel-`. Other PortSentinel instances should be closed first, because an active capture from another instance uses the same prefix.
+Cleanup requires a matching local registry entry and a verified exited owner; a name prefix alone is insufficient. Active and older unregistered sessions are skipped.
 
 Kernel ETW control generally requires elevation. If the kernel session cannot be controlled, PortSentinel uses its Windows IP Helper API snapshot fallback. Failure classification is diagnostic and does not replace Windows Event Log or vendor-specific troubleshooting.
 
@@ -39,6 +44,6 @@ PortSentinel does not capture or store packet payloads, HTTP bodies, cookies, cr
 
 ## Start
 
-Download `PortSentinel-0.5.8-win-x64.zip`, verify its `.sha256` file, extract it to a writable directory, and run `portsentinel.exe` as administrator for kernel ETW capture.
+Download `PortSentinel-0.5.9-win-x64.zip`, verify its `.sha256` file, extract it to a writable directory, and run `portsentinel.exe` as administrator for kernel ETW capture.
 
 The Russian [`README.md`](../README.md) is the primary project documentation.

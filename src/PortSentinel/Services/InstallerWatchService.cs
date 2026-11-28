@@ -60,7 +60,9 @@ internal sealed class InstallerWatchService
             "Process-name matching is a prioritization hint, not proof that the installer caused an event.",
             "Installers may delegate network activity to child processes, service hosts, package managers or browsers.",
             "The comparison ignores PID and outbound local ephemeral ports to reduce expected noise.",
-            "Packet payload, HTTP body, credentials, tokens and decrypted TLS content are not collected."
+            "Packet payload, HTTP body, credentials, tokens and decrypted TLS content are not collected.",
+            $"Capture quality: baseline={baseline.Summary.Status}; watch={watch.Summary.Status}.",
+            "Dropped or unavailable events can bias comparison; a missing finding does not prove absence of activity."
         };
 
         if (baseline.Summary.Mode == EtwBackendMode.SnapshotFallback ||

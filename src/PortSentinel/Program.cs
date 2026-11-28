@@ -7,13 +7,15 @@ namespace PortSentinel;
 
 internal static class Program
 {
-    public const string Version = "0.5.8";
+    public static readonly string Version = typeof(Program).Assembly.GetName().Version!.ToString(3);
 
     private static async Task<int> Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--apply-prepared-update")
+            return await PreparedUpdate.ApplyAsync(args[1]);
+
         Console.OutputEncoding = Encoding.UTF8;
         Console.InputEncoding = Encoding.UTF8;
-        Console.Title = $"PortSentinel {Version} — ETW Session Guard";
 
         if (!OperatingSystem.IsWindows())
         {
@@ -52,6 +54,7 @@ internal static class Program
 
         try
         {
+            Console.Title = $"PortSentinel {Version} — Telemetry Stabilization";
             var network = new NetworkSnapshotService();
             var store = new SessionStore();
             var dns = new DnsCorrelationService();
@@ -125,7 +128,9 @@ internal static class Program
                 archive,
                 v57Panel);
 
-            await app.RunAsync(CancellationToken.None);
+            using var cancellation = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
+            await app.RunAsync(cancellation.Token);
             return 0;
         }
         catch (OperationCanceledException)
@@ -148,7 +153,7 @@ internal static class Program
     {
         Console.WriteLine("PortSentinel — интерактивный монитор сетевой активности Windows");
         Console.WriteLine();
-        Console.WriteLine("v0.5.8: ETW session preflight, guarded capture diagnostics и owned-only cleanup.");
+        Console.WriteLine("v0.5.9: ограниченный ETW-захват, реестр сессий и проверяемое обновление.");
         Console.WriteLine("Запуск без аргументов открывает полноэкранную панель.");
         Console.WriteLine();
         Console.WriteLine("Параметры:");

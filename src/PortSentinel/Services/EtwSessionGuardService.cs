@@ -11,10 +11,12 @@ internal sealed class EtwSessionGuardService
     public const string OwnedSessionPrefix = "PortSentinel-";
 
     private readonly string _reportsDirectory;
+    private readonly EtwSessionRegistry _registry;
 
     public EtwSessionGuardService(string reportsDirectory)
     {
         _reportsDirectory = reportsDirectory;
+        _registry = new EtwSessionRegistry(Path.GetDirectoryName(Path.GetFullPath(reportsDirectory))!);
         Directory.CreateDirectory(_reportsDirectory);
     }
 
@@ -38,7 +40,7 @@ internal sealed class EtwSessionGuardService
                 .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             string[] owned = active
-                .Where(IsOwnedSession)
+                .Where(IsRegisteredSession)
                 .ToArray();
 
             return new EtwSessionInventory(
@@ -66,7 +68,6 @@ internal sealed class EtwSessionGuardService
         var result = new List<EtwOwnedSessionCleanupItem>();
 
         foreach (string sessionName in sessionNames
-                     .Where(IsOwnedSession)
                      .Distinct(StringComparer.OrdinalIgnoreCase)
                      .OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
         {
@@ -74,6 +75,21 @@ internal sealed class EtwSessionGuardService
 
             try
             {
+                // Не attach-имся к сессии, если принадлежность или завершение владельца не подтверждены.
+                if (!IsCleanupCandidate(sessionName))
+                {
+                    result.Add(new EtwOwnedSessionCleanupItem(sessionName, false,
+                        "Пропущена: неизвестный или активный владелец."));
+                    continue;
+                }
+                EtwSessionInventory fresh = Inspect();
+                if (!fresh.Success || !fresh.PortSentinelSessions.Contains(sessionName, StringComparer.Ordinal) ||
+                    !IsCleanupCandidate(sessionName))
+                {
+                    result.Add(new EtwOwnedSessionCleanupItem(sessionName, false,
+                        "Пропущена: повторная проверка принадлежности не пройдена."));
+                    continue;
+                }
                 using TraceEventSession? session = TraceEventSession.GetActiveSession(sessionName);
                 if (session is null)
                 {
@@ -85,7 +101,13 @@ internal sealed class EtwSessionGuardService
                 }
 
                 session.StopOnDispose = false;
+                if (!IsCleanupCandidate(sessionName))
+                {
+                    result.Add(new EtwOwnedSessionCleanupItem(sessionName, false, "Владелец не подтверждён."));
+                    continue;
+                }
                 bool stopped = session.Stop(noThrow: true);
+                if (stopped) _registry.Forget(sessionName);
                 result.Add(new EtwOwnedSessionCleanupItem(
                     sessionName,
                     stopped,
@@ -124,7 +146,7 @@ internal sealed class EtwSessionGuardService
             {
                 schemaVersion = 1,
                 inventory,
-                ownershipRule = $"Only session names beginning with '{OwnedSessionPrefix}' are eligible for cleanup.",
+                ownershipRule = $"Only registered orphan sessions with a verified exited owner are eligible; prefix {OwnedSessionPrefix} alone is insufficient.",
                 foreignSessionPolicy = "Foreign ETW sessions are never stopped, restarted, or modified.",
                 privacy = "Session inventory contains ETW session names only; packet payload is not captured."
             };
@@ -146,7 +168,7 @@ internal sealed class EtwSessionGuardService
             .AppendLine($"- **Error:** {Escape(inventory.Error ?? "none")}")
             .AppendLine()
             .AppendLine("> PortSentinel never stops, restarts, or modifies foreign ETW sessions.")
-            .AppendLine($"> Cleanup is limited to names beginning with `{OwnedSessionPrefix}`.")
+            .AppendLine($"> Cleanup requires a local registration and a verified exited owner.")
             .AppendLine()
             .AppendLine("## Active sessions")
             .AppendLine();
@@ -157,7 +179,7 @@ internal sealed class EtwSessionGuardService
         {
             foreach (string sessionName in inventory.ActiveSessions)
             {
-                string owner = IsOwnedSession(sessionName) ? "PortSentinel" : "foreign";
+                string owner = IsRegisteredSession(sessionName) ? "PortSentinel" : "foreign";
                 text.AppendLine($"- `{EscapeCode(sessionName)}` — {owner}");
             }
         }
@@ -189,7 +211,8 @@ internal sealed class EtwSessionGuardService
                     result.Capture.EndedAt,
                     result.Capture.Status,
                     result.Capture.Failure,
-                    eventCount = result.Capture.Events.Count
+                    eventCount = result.Capture.Events.Count,
+                    result.Capture.ReceivedCount, result.Capture.DroppedCount, result.Capture.ProviderLostCount
                 },
                 foreignSessionPolicy = "Foreign ETW sessions are never stopped, restarted, or modified.",
                 privacy = "No packet payload, HTTP body, credentials, tokens, or decrypted TLS content is captured."
@@ -209,6 +232,7 @@ internal sealed class EtwSessionGuardService
             .AppendLine($"- **Started:** {result.Capture.StartedAt:O}")
             .AppendLine($"- **Ended:** {result.Capture.EndedAt:O}")
             .AppendLine($"- **Events:** {result.Capture.Events.Count}")
+            .AppendLine($"- **Received / dropped / provider lost:** {result.Capture.ReceivedCount} / {result.Capture.DroppedCount} / {result.Capture.ProviderLostCount?.ToString() ?? "unknown"}")
             .AppendLine($"- **Snapshot fallback:** {result.Diagnostics.UsedSnapshotFallback}")
             .AppendLine($"- **Active sessions before capture:** {inventory.ActiveCount}")
             .AppendLine($"- **Owned / foreign:** {inventory.PortSentinelCount} / {inventory.ForeignCount}")
@@ -233,9 +257,8 @@ internal sealed class EtwSessionGuardService
         return path;
     }
 
-    public static bool IsOwnedSession(string? sessionName) =>
-        !string.IsNullOrWhiteSpace(sessionName) &&
-        sessionName.StartsWith(OwnedSessionPrefix, StringComparison.OrdinalIgnoreCase);
+    public bool IsRegisteredSession(string name) => _registry.Read(name) is not null;
+    public bool IsCleanupCandidate(string name) => _registry.IsOrphan(name);
 
     public static (EtwSessionFailureKind Kind, int? NativeErrorCode) Classify(Exception exception)
     {
@@ -274,6 +297,8 @@ internal sealed class EtwSessionGuardService
 
     private static int? ExtractNativeCode(int hresult)
     {
+        // HRESULT_FROM_WIN32 имеет facility FACILITY_WIN32 (0x8007).
+        if ((hresult & unchecked((int)0xFFFF0000)) != unchecked((int)0x80070000)) return null;
         int value = hresult & 0xFFFF;
         return value == 0 ? null : value;
     }

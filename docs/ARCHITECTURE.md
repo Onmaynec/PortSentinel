@@ -1,6 +1,6 @@
 # 🏗️ Архитектура PortSentinel
 
-PortSentinel 0.5.8 добавляет ETW Session Guard поверх существующего read-only capture pipeline. Новый слой выполняет preflight inventory, сохраняет диагностику backend/fallback и предоставляет отдельный owned-only cleanup для orphan sessions.
+PortSentinel 0.5.9 стабилизирует ETW Session Guard поверх существующего read-only capture pipeline. Новый слой выполняет preflight inventory, сохраняет диагностику backend/fallback и предоставляет отдельный owned-only cleanup для orphan sessions.
 
 ```mermaid
 flowchart LR
@@ -27,7 +27,7 @@ flowchart LR
 - timestamp inventory;
 - success/error status;
 - полный список session names;
-- subset имён с префиксом `PortSentinel-`;
+- subset имён, подтверждённых реестром;
 - owned/foreign counters.
 
 Inventory не attach-ится к foreign sessions, не читает provider payload и не изменяет logger configuration.
@@ -40,7 +40,7 @@ Inventory не attach-ится к foreign sessions, не читает provider p
 2. вызывает существующий bounded `EtwTelemetryService.CaptureAsync`;
 3. фиксирует backend, duration, failure text и session counts;
 4. классифицирует fallback best-effort способом;
-5. только при вероятном name collision выполняет один retry после короткой задержки;
+5. только при типизированном name collision выполняет один retry после короткой задержки;
 6. возвращает `EtwGuardedCaptureResult`;
 7. UI сохраняет обычный `EtwCaptureResult` в существующий SQLite archive.
 
@@ -67,17 +67,15 @@ Foreign-session policy:
 - no provider changes;
 - no logger-limit changes.
 
-## Owned cleanup
+## Ограниченный захват и принадлежность сессий
 
-`CleanupOwnedAsync` сначала фильтрует input через `IsOwnedSession`. Только имена, начинающиеся с `PortSentinel-`, могут пройти к `TraceEventSession.GetActiveSession` и `Stop(noThrow: true)`.
+`BoundedEventBuffer` хранит не более PORTSENTINEL_EVENT_LIMIT событий (5000 по умолчанию, 1–100000).
+После заполнения новые callbacks считаются отброшенными. Отдельно учитывается показатель EventsLost от ETW. При fallback он неизвестен.
+Временная метка берётся из события ETW. При незавершённом обработчике результат не считается успешным ETW-захватом.
 
-TUI дополнительно требует:
-
-1. dry-run preview;
-2. предупреждение о других экземплярах PortSentinel;
-3. подтверждение клавишей `Y`.
-
-Если session исчезла между preview и cleanup, операция считается завершённой без ошибки. Foreign names отбрасываются до attach.
+`EtwSessionRegistry` регистрирует фактически созданные сессии. Префикс не является доказательством.
+Cleanup проверяет PID и время запуска процесса, запись в реестре, наличие сессии и повторно проверяет владельца.
+Старые и неизвестные сессии не останавливаются. При отказе проверки операция пропускается.
 
 ## Reports
 
@@ -90,7 +88,7 @@ Diagnostics содержат capture summary, попытки, failure kind, opti
 
 ## Archive compatibility
 
-Версия 0.5.8 не меняет SQLite schema. Guarded Capture сохраняется как обычная запись `telemetry_captures` и связанные `telemetry_events`.
+Версия 0.5.9 не меняет SQLite schema. Guarded Capture сохраняется как обычная запись `telemetry_captures` и связанные `telemetry_events`.
 
 Поэтому результат доступен в:
 

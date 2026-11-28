@@ -52,4 +52,10 @@ internal sealed record EtwCaptureResult(
     int DisconnectCount,
     int RetransmitCount,
     bool Elevated,
-    string? Failure);
+    string? Failure,
+    long ReceivedCount = 0,
+    long DroppedCount = 0,
+    long? ProviderLostCount = null,
+    string? SessionName = null,
+    EtwSessionFailureKind FailureKind = EtwSessionFailureKind.None,
+    int? NativeErrorCode = null);

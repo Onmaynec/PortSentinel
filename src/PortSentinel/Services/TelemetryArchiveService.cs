@@ -232,6 +232,7 @@ internal sealed class TelemetryArchiveService
             .AppendLine($"- **Started:** {capture.Summary.StartedAt:O}")
             .AppendLine($"- **Ended:** {capture.Summary.EndedAt:O}")
             .AppendLine($"- **Events:** {capture.Summary.EventCount}")
+            .AppendLine($"- **Capture status:** {Escape(capture.Summary.Status)}")
             .AppendLine($"- **Connect / Accept / Disconnect / Retransmit:** {capture.Summary.ConnectCount} / {capture.Summary.AcceptCount} / {capture.Summary.DisconnectCount} / {capture.Summary.RetransmitCount}")
             .AppendLine()
             .AppendLine("> Packet payload, HTTP body, cookies, tokens and decrypted TLS content are not stored.")

@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PortSentinel", "src\PortSentinel\PortSentinel.csproj", "{D835D51F-C30B-4FB7-A120-458F809159E8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PortSentinel.Tests", "tests\PortSentinel.Tests\PortSentinel.Tests.csproj", "{74E7521D-08B0-494A-BEA6-939E35D718A1}"
+EndProject
 Global
     GlobalSection(SolutionConfigurationPlatforms) = preSolution
         Debug|Any CPU = Debug|Any CPU
@@ -14,5 +16,9 @@ Global
         {D835D51F-C30B-4FB7-A120-458F809159E8}.Debug|Any CPU.Build.0 = Debug|Any CPU
         {D835D51F-C30B-4FB7-A120-458F809159E8}.Release|Any CPU.ActiveCfg = Release|Any CPU
         {D835D51F-C30B-4FB7-A120-458F809159E8}.Release|Any CPU.Build.0 = Release|Any CPU
+        {74E7521D-08B0-494A-BEA6-939E35D718A1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+        {74E7521D-08B0-494A-BEA6-939E35D718A1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+        {74E7521D-08B0-494A-BEA6-939E35D718A1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+        {74E7521D-08B0-494A-BEA6-939E35D718A1}.Release|Any CPU.Build.0 = Release|Any CPU
     EndGlobalSection
 EndGlobal

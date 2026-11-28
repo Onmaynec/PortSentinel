@@ -17,7 +17,7 @@ internal sealed class PortSentinelV58App
     [
         new("1", "GUARDED CAPTURE", "15-sec ETW capture with session preflight", ConsoleColor.Cyan),
         new("2", "SESSION INVENTORY", "Active ETW names and ownership boundary", ConsoleColor.Green),
-        new("3", "OWNED CLEANUP", "Dry-run cleanup of PortSentinel-* sessions only", ConsoleColor.Magenta),
+        new("3", "OWNED CLEANUP", "Dry-run cleanup of registered orphan sessions", ConsoleColor.Magenta),
         new("4", "INSTALLER WATCH", "Baseline/watch workflow v0.5.7", ConsoleColor.Yellow),
         new("0", "EXIT", "Безопасно закрыть PortSentinel", ConsoleColor.Red)
     ];
@@ -104,7 +104,7 @@ internal sealed class PortSentinelV58App
         [
             "Session Guard сначала получает список активных ETW session names.",
             "Чужие sessions не останавливаются, не перезапускаются и не изменяются.",
-            "При вероятном name collision выполняется один bounded retry.",
+            "При подтверждённом name collision выполняется один bounded retry.",
             "При отказе используется snapshot fallback через Windows IP Helper API.",
             "Результат capture автоматически сохраняется в SQLite archive."
         ], "GUARD POLICY", ConsoleColor.Cyan);
@@ -142,6 +142,8 @@ internal sealed class PortSentinelV58App
             [
                 $"Backend:          {guarded.Capture.Mode}",
                 $"Events:           {guarded.Capture.Events.Count}",
+                $"Received/dropped: {guarded.Capture.ReceivedCount}/{guarded.Capture.DroppedCount}",
+                $"Provider lost:    {guarded.Capture.ProviderLostCount?.ToString() ?? "unknown"}",
                 $"Elevated:         {guarded.Capture.Elevated}",
                 $"Active before:    {inventory.ActiveCount}",
                 $"Owned / foreign:  {inventory.PortSentinelCount} / {inventory.ForeignCount}",
@@ -202,7 +204,7 @@ internal sealed class PortSentinelV58App
                 int rows = Math.Max(5, Console.WindowHeight - 13);
                 foreach (string name in inventory.ActiveSessions.Take(rows))
                 {
-                    bool owned = EtwSessionGuardService.IsOwnedSession(name);
+                    bool owned = _sessionGuard.IsRegisteredSession(name);
                     _terminal.Write(owned ? "  OWNED    " : "  FOREIGN  ",
                         owned ? ConsoleColor.Magenta : ConsoleColor.DarkGray);
                     _terminal.WriteLine(Terminal.PadOrTrim(name, Math.Max(20, _terminal.Width - 14)),
@@ -240,24 +242,25 @@ internal sealed class PortSentinelV58App
             Message("OWNED SESSION CLEANUP", $"Inventory недоступен:\n{inventory.Error}", ConsoleColor.Red);
             return;
         }
-        if (inventory.PortSentinelSessions.Count == 0)
+        var candidates = inventory.PortSentinelSessions.Where(_sessionGuard.IsCleanupCandidate).ToArray();
+        if (candidates.Length == 0)
         {
-            Message("OWNED SESSION CLEANUP", "Сессии PortSentinel-* не обнаружены.", ConsoleColor.Green);
+            Message("OWNED SESSION CLEANUP", "Зарегистрированные осиротевшие сессии не обнаружены.", ConsoleColor.Green);
             return;
         }
 
         _terminal.Clear();
-        Header("OWNED SESSION CLEANUP — DRY RUN", $"Candidates: {inventory.PortSentinelCount}");
+        Header("OWNED SESSION CLEANUP — DRY RUN", $"Candidates: {candidates.Length}");
         _terminal.Box(
         [
-            $"Будут обработаны только имена с префиксом {EtwSessionGuardService.OwnedSessionPrefix}",
+            "Будут обработаны только зарегистрированные осиротевшие сессии.",
             "Foreign sessions исключены до выполнения cleanup.",
             "Cleanup предназначен для orphan sessions после аварийного завершения.",
-            "Активный capture в другом экземпляре PortSentinel может быть остановлен.",
-            "Продолжайте только если другие экземпляры PortSentinel закрыты."
+            "Активные и неподтверждённые сессии пропускаются.",
+            "Перед остановкой выполняется повторная проверка владельца."
         ], "SAFETY BOUNDARY", ConsoleColor.Yellow);
         _terminal.WriteLine();
-        foreach (string name in inventory.PortSentinelSessions.Take(Math.Max(3, Console.WindowHeight - 18)))
+        foreach (string name in candidates.Take(Math.Max(3, Console.WindowHeight - 18)))
             _terminal.WriteLine($"  - {name}", ConsoleColor.Magenta);
         _terminal.Rule();
         _terminal.WriteLine("  Y — подтвердить cleanup   любая другая клавиша — отмена", ConsoleColor.DarkGray);
@@ -266,7 +269,7 @@ internal sealed class PortSentinelV58App
 
         EtwOwnedSessionCleanupResult cleanup = await _terminal.RunWithSpinnerAsync(
             "Остановка PortSentinel-owned ETW sessions",
-            _sessionGuard.CleanupOwnedAsync(inventory.PortSentinelSessions, token));
+            _sessionGuard.CleanupOwnedAsync(candidates, token));
 
         _terminal.Clear();
         Header(

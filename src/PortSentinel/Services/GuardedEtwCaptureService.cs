@@ -67,12 +67,12 @@ internal sealed class GuardedEtwCaptureService
         bool success = capture.Mode == EtwBackendMode.KernelEtw;
         EtwSessionFailureKind kind = success
             ? EtwSessionFailureKind.None
-            : ClassifyFallback(capture);
-        int? nativeCode = ExtractNativeCode(capture.Failure);
+            : capture.FailureKind;
+        int? nativeCode = capture.NativeErrorCode;
 
         attempts.Add(new EtwSessionAttempt(
             number,
-            $"{EtwSessionGuardService.OwnedSessionPrefix}<generated-attempt-{number}>",
+            capture.SessionName ?? "— (ETW не запускалась)",
             started,
             ended,
             success,
@@ -84,50 +84,12 @@ internal sealed class GuardedEtwCaptureService
         return capture;
     }
 
-    private static EtwSessionFailureKind ClassifyFallback(EtwCaptureResult capture)
-    {
-        if (!capture.Elevated)
-            return EtwSessionFailureKind.NotElevated;
-
-        string failure = capture.Failure ?? string.Empty;
-        if (ContainsAny(failure, "access is denied", "access denied", "отказано в доступе"))
-            return EtwSessionFailureKind.AccessDenied;
-        if (ContainsAny(failure, "already exists", "уже существует", "name collision"))
-            return EtwSessionFailureKind.NameCollision;
-        if (ContainsAny(failure, "not enough memory", "system resources", "недостаточно системных ресурсов"))
-            return EtwSessionFailureKind.ResourceLimit;
-        if (ContainsAny(failure, "not active", "instance not found", "не найдена"))
-            return EtwSessionFailureKind.SessionUnavailable;
-        return EtwSessionFailureKind.Unknown;
-    }
-
-    private static int? ExtractNativeCode(string? failure)
-    {
-        if (string.IsNullOrWhiteSpace(failure))
-            return null;
-
-        foreach (string token in failure.Split(
-                     [' ', ',', ';', ':', '(', ')', '[', ']'],
-                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(token[2..], System.Globalization.NumberStyles.HexNumber,
-                    System.Globalization.CultureInfo.InvariantCulture, out int hex))
-                return hex & 0xFFFF;
-            if (token.StartsWith("native=", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(token[7..], out int native))
-                return native;
-        }
-
-        return null;
-    }
-
     private static string BuildSuccessSummary(
         EtwSessionInventory inventory,
         IReadOnlyCollection<EtwSessionAttempt> attempts,
         EtwCaptureResult capture) =>
         $"Kernel ETW capture завершена. Attempts={attempts.Count}; active sessions before={inventory.ActiveCount}; " +
-        $"owned={inventory.PortSentinelCount}; foreign={inventory.ForeignCount}; events={capture.Events.Count}. " +
+        $"owned={inventory.PortSentinelCount}; foreign={inventory.ForeignCount}; events={capture.Events.Count}; dropped={capture.DroppedCount}; providerLost={capture.ProviderLostCount?.ToString() ?? "unknown"}. " +
         "Чужие ETW-сессии не изменялись.";
 
     private static string BuildFallbackSummary(
@@ -138,10 +100,8 @@ internal sealed class GuardedEtwCaptureService
         EtwSessionAttempt last = attempts[^1];
         return $"Использован snapshot fallback. Failure={last.FailureKind}; attempts={attempts.Count}; " +
                $"active sessions before={inventory.ActiveCount}; owned={inventory.PortSentinelCount}; " +
-               $"foreign={inventory.ForeignCount}; snapshot events={capture.Events.Count}. " +
+               $"foreign={inventory.ForeignCount}; snapshot events={capture.Events.Count}; dropped={capture.DroppedCount}; providerLost={capture.ProviderLostCount?.ToString() ?? "unknown"}. " +
                "Чужие ETW-сессии не останавливались и не перезапускались.";
     }
 
-    private static bool ContainsAny(string value, params string[] candidates) =>
-        candidates.Any(candidate => value.Contains(candidate, StringComparison.OrdinalIgnoreCase));
 }

@@ -35,6 +35,9 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
 
+      - name: Regression tests
+        run: dotnet test PortSentinel.sln --configuration Release
+
       - name: Publish portable single-file EXE
         shell: pwsh
         run: |
@@ -46,12 +49,21 @@ jobs:
             --self-contained true `
             -p:PublishSingleFile=true `
             -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
             -p:Version=$version `
             --output dist/package
+
+          $actual = & ./dist/package/portsentinel.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "PortSentinel $version") { throw "EXE version mismatch: $actual" }
+          if ((Get-Item dist/package/portsentinel.exe).VersionInfo.FileVersion -ne "$version.0") { throw "File version mismatch" }
+          if (!(Select-String -Path README.md -SimpleMatch "PortSentinel $version")) { throw "README version mismatch" }
 
           Copy-Item README.md dist/package/README.md
           Copy-Item LICENSE dist/package/LICENSE
           Copy-Item CHANGELOG.md dist/package/CHANGELOG.md
+          $expected = @("portsentinel.exe", "README.md", "LICENSE", "CHANGELOG.md")
+          $actualFiles = @(Get-ChildItem dist/package -File | ForEach-Object Name)
+          if (@(Compare-Object $expected $actualFiles).Count -ne 0 -or @(Get-ChildItem dist/package -Directory).Count -ne 0) { throw "Unexpected portable package layout" }
 
       - name: Create ZIP and SHA-256
         id: package

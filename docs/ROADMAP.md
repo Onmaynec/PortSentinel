@@ -29,12 +29,13 @@
 - обязательное подтверждение `Y`;
 - foreign sessions никогда не изменяются.
 
-## `0.5.x` — Telemetry Stabilization
+## `0.5.9` — Telemetry Stabilization
 
-- unit/integration tests для ETW mapping, session guard, coverage, health, archive, timeline и installer watch;
-- документированная mapping table известных failure codes только при наличии authoritative источника;
-- regression fixtures для SQLite schema и report serialization;
-- deterministic fixtures для snapshot fallback и report exports.
+- ограничение буфера и счётчики потерь;
+- реестр ETW и защита активного владельца;
+- типизированная диагностика Windows;
+- обязательный SHA-256, проверка пакета и откат;
+- тестовый проект и Windows CI.
 
 ## `0.6.0` — Managed Firewall
 
