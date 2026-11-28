@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "tests/**"
+      - "VERSION"
+      - "README.md"
       - "*.sln"
       - "Directory.Build.props"
       - ".github/workflows/build.yml"
@@ -29,10 +32,13 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Restore
-        run: dotnet restore src/PortSentinel/PortSentinel.csproj
+        run: dotnet restore PortSentinel.sln
 
       - name: Build
-        run: dotnet build src/PortSentinel/PortSentinel.csproj --configuration Release --no-restore
+        run: dotnet build PortSentinel.sln --configuration Release --no-restore
+
+      - name: Regression tests
+        run: dotnet test PortSentinel.sln --configuration Release --no-build --logger "trx;LogFileName=stability.trx"
 
       - name: Publish smoke build
         run: >-
@@ -42,7 +48,25 @@ jobs:
           --self-contained true
           -p:PublishSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
           --output artifacts/PortSentinel
+
+      - name: Verify portable version
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $actual = & ./artifacts/PortSentinel/portsentinel.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "PortSentinel $version") { throw "EXE version mismatch: $actual" }
+          if ((Get-Item artifacts/PortSentinel/portsentinel.exe).VersionInfo.FileVersion -ne "$version.0") { throw "File version mismatch" }
+          if (!(Select-String -Path README.md -SimpleMatch "PortSentinel $version")) { throw "README version mismatch" }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: warn
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

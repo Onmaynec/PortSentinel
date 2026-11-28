@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Principal;
@@ -14,11 +13,15 @@ internal sealed class EtwTelemetryService
 {
     private readonly NetworkSnapshotService _network;
     private readonly string _reportsDirectory;
+    private readonly EtwSessionRegistry _registry;
+    private readonly int _eventLimit;
 
-    public EtwTelemetryService(NetworkSnapshotService network, string reportsDirectory)
+    public EtwTelemetryService(NetworkSnapshotService network, string reportsDirectory, int? eventLimit = null)
     {
         _network = network;
         _reportsDirectory = reportsDirectory;
+        _registry = new EtwSessionRegistry(Path.GetDirectoryName(Path.GetFullPath(reportsDirectory))!);
+        _eventLimit = Math.Clamp(eventLimit ?? (int.TryParse(Environment.GetEnvironmentVariable("PORTSENTINEL_EVENT_LIMIT"), out int limit) ? limit : 5000), 1, 100_000);
         Directory.CreateDirectory(_reportsDirectory);
     }
 
@@ -44,17 +47,20 @@ internal sealed class EtwTelemetryService
         TimeSpan duration,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         duration = TimeSpan.FromSeconds(Math.Clamp(duration.TotalSeconds, 3, 60));
         EtwCapability capability = Probe();
         if (!capability.CanControlKernelSession)
         {
             return await SnapshotFallbackAsync(
-                "Kernel ETW недоступна без повышенных прав.", cancellationToken);
+                "Kernel ETW недоступна без повышенных прав.", cancellationToken,
+                failureKind: EtwSessionFailureKind.NotElevated);
         }
 
+        var owner = EtwSessionRegistry.CreateOwner();
         try
         {
-            return await CaptureKernelAsync(duration, capability, cancellationToken);
+            return await CaptureKernelAsync(duration, capability, owner, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -62,8 +68,10 @@ internal sealed class EtwTelemetryService
         }
         catch (Exception ex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (kind, native) = EtwSessionGuardService.Classify(ex);
             return await SnapshotFallbackAsync(
-                $"ETW session не запущена: {ex.Message}", cancellationToken);
+                $"ETW capture не завершена: {EtwSessionGuardService.FormatError(ex, native)}", cancellationToken, owner.Name, kind, native);
         }
     }
 
@@ -95,6 +103,7 @@ internal sealed class EtwTelemetryService
                 capture.EndedAt,
                 capture.Status,
                 capture.Failure,
+                capture.ReceivedCount, capture.DroppedCount, capture.ProviderLostCount, capture.SessionName,
                 capture.ConnectCount,
                 capture.AcceptCount,
                 capture.DisconnectCount,
@@ -123,6 +132,7 @@ internal sealed class EtwTelemetryService
             .AppendLine($"- **Ended:** {capture.EndedAt:O}")
             .AppendLine($"- **Status:** {Escape(capture.Status)}")
             .AppendLine($"- **Events:** {capture.Events.Count}")
+            .AppendLine($"- **Received / dropped / provider lost:** {capture.ReceivedCount} / {capture.DroppedCount} / {capture.ProviderLostCount?.ToString() ?? "unknown"}")
             .AppendLine($"- **TCP connect / accept / disconnect / retransmit / reconnect / fail:** {capture.ConnectCount} / {capture.AcceptCount} / {capture.DisconnectCount} / {capture.RetransmitCount} / {reconnectCount} / {failCount}")
             .AppendLine($"- **UDP send / receive:** {udpSendCount} / {udpReceiveCount}")
             .AppendLine($"- **IPv6 events:** {ipv6Count}")
@@ -153,19 +163,20 @@ internal sealed class EtwTelemetryService
     private async Task<EtwCaptureResult> CaptureKernelAsync(
         TimeSpan duration,
         EtwCapability capability,
+        EtwSessionRegistry.Owner owner,
         CancellationToken cancellationToken)
     {
         DateTimeOffset started = DateTimeOffset.Now;
-        var events = new ConcurrentQueue<EtwNetworkEvent>();
-        long sequence = 0;
-        string sessionName = $"PortSentinel-{Environment.ProcessId}-{Guid.NewGuid():N}";
+        var events = new BoundedEventBuffer(_eventLimit);
+        string sessionName = owner.Name;
 
-        using var session = new TraceEventSession(sessionName)
+        using var session = new TraceEventSession(sessionName, TraceEventSessionOptions.Create | TraceEventSessionOptions.NoRestartOnCreate)
         {
-            StopOnDispose = true
+            StopOnDispose = false
         };
 
         void AddTcp(
+            DateTime timestamp,
             string kind,
             string protocol,
             int processId,
@@ -175,33 +186,12 @@ internal sealed class EtwTelemetryService
             int destinationPort,
             bool inbound = false)
         {
-            string source = sourceAddress.ToString();
-            string destination = destinationAddress.ToString();
-            int sourcePortValue = NormalizePort(sourcePort);
-            int destinationPortValue = NormalizePort(destinationPort);
-
-            string note = kind switch
-            {
-                "RETRANSMIT" => "Повторная передача TCP-сегмента; возможна потеря пакета или congestion.",
-                "RECONNECT" => "Kernel TCP reconnect event; повторное установление соединения требует контекста приложения.",
-                _ => "Kernel ETW metadata; packet payload не собирается."
-            };
-
-            events.Enqueue(new EtwNetworkEvent(
-                Interlocked.Increment(ref sequence),
-                DateTimeOffset.Now,
-                kind,
-                processId,
-                ResolveProcessName(processId),
-                protocol,
-                inbound ? destination : source,
-                inbound ? destinationPortValue : sourcePortValue,
-                inbound ? source : destination,
-                inbound ? sourcePortValue : destinationPortValue,
-                note));
+            events.Add(sequence => MapTcp(sequence, timestamp, kind, protocol, processId,
+                ResolveProcessName(processId), sourceAddress, sourcePort, destinationAddress, destinationPort, inbound));
         }
 
         void AddUdp(
+            DateTime timestamp,
             string kind,
             string protocol,
             int processId,
@@ -216,9 +206,9 @@ internal sealed class EtwTelemetryService
             int port = NormalizePort(destinationPort);
             int size = Math.Max(0, datagramSize);
 
-            events.Enqueue(new EtwNetworkEvent(
-                Interlocked.Increment(ref sequence),
-                DateTimeOffset.Now,
+            events.Add(sequence => new EtwNetworkEvent(
+                sequence,
+                new DateTimeOffset(timestamp),
                 kind,
                 processId,
                 ResolveProcessName(processId),
@@ -230,15 +220,15 @@ internal sealed class EtwTelemetryService
                 $"Kernel UDP metadata; datagramSize={size}. Source port может быть недоступен и сохраняется как 0; payload не собирается."));
         }
 
-        void AddFailure(int processId, int protocol, int failureCode)
+        void AddFailure(DateTime timestamp, int processId, int protocol, int failureCode)
         {
-            events.Enqueue(new EtwNetworkEvent(
-                Interlocked.Increment(ref sequence),
-                DateTimeOffset.Now,
+            events.Add(sequence => new EtwNetworkEvent(
+                sequence,
+                new DateTimeOffset(timestamp),
                 "FAIL",
                 processId,
                 ResolveProcessName(processId),
-                protocol == 6 ? "TCP4" : $"IP-PROTO-{protocol}",
+                protocol == 6 ? "TCP" : $"IP-PROTO-{protocol}",
                 string.Empty,
                 0,
                 string.Empty,
@@ -247,96 +237,127 @@ internal sealed class EtwTelemetryService
         }
 
         session.Source.Kernel.TcpIpConnect += data =>
-            AddTcp("CONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "CONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpAccept += data =>
-            AddTcp("ACCEPT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport, inbound: true);
+            AddTcp(data.TimeStamp, "ACCEPT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport, inbound: true);
         session.Source.Kernel.TcpIpDisconnect += data =>
-            AddTcp("DISCONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "DISCONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpRetransmit += data =>
-            AddTcp("RETRANSMIT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "RETRANSMIT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpReconnect += data =>
-            AddTcp("RECONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "RECONNECT", "TCP4", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpFail += data =>
-            AddFailure(data.ProcessID, data.Proto, data.FailureCode);
+            AddFailure(data.TimeStamp, data.ProcessID, data.Proto, data.FailureCode);
 
         session.Source.Kernel.TcpIpConnectIPV6 += data =>
-            AddTcp("CONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "CONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpAcceptIPV6 += data =>
-            AddTcp("ACCEPT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport, inbound: true);
+            AddTcp(data.TimeStamp, "ACCEPT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport, inbound: true);
         session.Source.Kernel.TcpIpDisconnectIPV6 += data =>
-            AddTcp("DISCONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "DISCONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpRetransmitIPV6 += data =>
-            AddTcp("RETRANSMIT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "RETRANSMIT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
         session.Source.Kernel.TcpIpReconnectIPV6 += data =>
-            AddTcp("RECONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
+            AddTcp(data.TimeStamp, "RECONNECT", "TCP6", data.ProcessID, data.saddr, data.sport, data.daddr, data.dport);
 
         session.Source.Kernel.UdpIpSend += data =>
-            AddUdp("UDP_SEND", "UDP4", data.ProcessID, data.saddr, data.daddr, data.dport, data.dsize, inbound: false);
+            AddUdp(data.TimeStamp, "UDP_SEND", "UDP4", data.ProcessID, data.saddr, data.daddr, data.dport, data.dsize, inbound: false);
         session.Source.Kernel.UdpIpRecv += data =>
-            AddUdp("UDP_RECV", "UDP4", data.ProcessID, data.saddr, data.daddr, data.dport, data.dsize, inbound: true);
+            AddUdp(data.TimeStamp, "UDP_RECV", "UDP4", data.ProcessID, data.saddr, data.daddr, data.dport, data.dsize, inbound: true);
         session.Source.Kernel.UdpIpSendIPV6 += data =>
-            AddUdp("UDP_SEND", "UDP6", data.ProcessID, data.saddr, data.daddr, data.dport, data.size, inbound: false);
+            AddUdp(data.TimeStamp, "UDP_SEND", "UDP6", data.ProcessID, data.saddr, data.daddr, data.dport, data.size, inbound: false);
         session.Source.Kernel.UdpIpRecvIPV6 += data =>
-            AddUdp("UDP_RECV", "UDP6", data.ProcessID, data.saddr, data.daddr, data.dport, data.size, inbound: true);
+            AddUdp(data.TimeStamp, "UDP_RECV", "UDP6", data.ProcessID, data.saddr, data.daddr, data.dport, data.size, inbound: true);
 
         session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
-        Task processor = Task.Run(() => session.Source.Process(), CancellationToken.None);
-
+        session.StopOnDispose = true;
+        _registry.Register(owner);
+        var source = session.Source;
+        Task processor = Task.Run(() => source.Process(), CancellationToken.None);
+        bool stopped = false;
         try
         {
-            await Task.Delay(duration, cancellationToken);
+            Task delay = Task.Delay(duration, cancellationToken);
+            Task completed = await Task.WhenAny(processor, delay);
+            if (completed == processor)
+            {
+                await processor; // Ошибки обработчика не маскируются успешным результатом.
+                throw new InvalidOperationException("ETW processor завершился раньше установленного времени.");
+            }
+            await delay;
         }
         finally
         {
-            session.Stop();
+            try
+            {
+                stopped = session.Stop(noThrow: true);
+                await processor.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                // Dispose остановит источник; возможное позднее исключение наблюдается.
+                _ = processor.ContinueWith(task => { _ = task.Exception; },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                throw;
+            }
+            finally
+            {
+                if (stopped && processor.IsCompleted) _registry.Forget(sessionName);
+            }
         }
-
-        await Task.WhenAny(processor, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None));
-        EtwNetworkEvent[] result = events
-            .OrderBy(item => item.Sequence)
-            .Take(5000)
-            .ToArray();
-
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!stopped) throw new InvalidOperationException("ETW session не подтвердила остановку.");
+        var (result, received, dropped) = events.Snapshot();
+        long providerLost = Math.Max(0L, source.EventsLost);
         return BuildResult(
             started,
             DateTimeOffset.Now,
             EtwBackendMode.KernelEtw,
-            $"Kernel ETW capture завершена за {duration.TotalSeconds:0} сек. TCP4/TCP6 и UDP4/UDP6 metadata включена.",
+            $"Kernel ETW: received={received}; saved={result.Length}; dropped={dropped}; providerLost={providerLost}.",
             result,
             capability.IsElevated,
-            null);
+            null, received, dropped, providerLost, sessionName);
     }
 
     private async Task<EtwCaptureResult> SnapshotFallbackAsync(
         string reason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? sessionName = null, EtwSessionFailureKind failureKind = EtwSessionFailureKind.Unknown,
+        int? nativeCode = null)
     {
         DateTimeOffset started = DateTimeOffset.Now;
         IReadOnlyList<NetworkEntry> snapshot = await _network.CaptureAsync(cancellationToken);
-        EtwNetworkEvent[] events = snapshot
-            .Select((entry, index) => new EtwNetworkEvent(
-                index + 1,
-                DateTimeOffset.Now,
-                entry.IsListener ? "LISTENER" : "SNAPSHOT",
-                entry.ProcessId,
-                entry.ProcessName,
-                entry.Protocol,
-                entry.LocalAddress,
-                entry.LocalPort,
-                entry.RemoteAddress,
-                entry.RemotePort,
-                reason))
-            .Take(5000)
-            .ToArray();
+        return CreateSnapshotResult(snapshot, started, DateTimeOffset.Now, _eventLimit, IsElevated(),
+            reason, sessionName, failureKind, nativeCode);
+    }
 
-        return BuildResult(
-            started,
-            DateTimeOffset.Now,
-            EtwBackendMode.SnapshotFallback,
-            "Использован snapshot fallback через Windows IP Helper API.",
-            events,
-            IsElevated(),
-            reason);
+    internal static EtwCaptureResult CreateSnapshotResult(
+        IReadOnlyList<NetworkEntry> snapshot, DateTimeOffset started, DateTimeOffset ended,
+        int limit, bool elevated, string reason, string? sessionName = null,
+        EtwSessionFailureKind failureKind = EtwSessionFailureKind.Unknown, int? nativeCode = null)
+    {
+        EtwNetworkEvent[] events = snapshot.Take(Math.Clamp(limit, 1, 100_000))
+            .Select((entry, index) => new EtwNetworkEvent(index + 1, ended,
+                entry.IsListener ? "LISTENER" : "SNAPSHOT", entry.ProcessId, entry.ProcessName,
+                entry.Protocol, entry.LocalAddress, entry.LocalPort, entry.RemoteAddress, entry.RemotePort, reason))
+            .ToArray();
+        return BuildResult(started, ended, EtwBackendMode.SnapshotFallback,
+            $"Snapshot fallback (не ETW): received={snapshot.Count}; saved={events.Length}; dropped={snapshot.Count - events.Length}; providerLost=unknown.",
+            events, elevated, reason, snapshot.Count, snapshot.Count - events.Length, null, sessionName, failureKind, nativeCode);
+    }
+
+    internal static EtwNetworkEvent MapTcp(long sequence, DateTime timestamp, string kind, string protocol,
+        int processId, string processName, IPAddress source, int sourcePort, IPAddress destination, int destinationPort, bool inbound)
+    {
+        string note = kind switch
+        {
+            "RETRANSMIT" => "Повторная передача TCP-сегмента; возможна потеря пакета или congestion.",
+            "RECONNECT" => "Kernel TCP reconnect event; повторное установление соединения требует контекста приложения.",
+            _ => "Kernel ETW metadata; packet payload не собирается."
+        };
+        return new EtwNetworkEvent(sequence, new DateTimeOffset(timestamp), kind, processId, processName, protocol,
+            (inbound ? destination : source).ToString(), NormalizePort(inbound ? destinationPort : sourcePort),
+            (inbound ? source : destination).ToString(), NormalizePort(inbound ? sourcePort : destinationPort), note);
     }
 
     private static EtwCaptureResult BuildResult(
@@ -346,7 +367,8 @@ internal sealed class EtwTelemetryService
         string status,
         IReadOnlyList<EtwNetworkEvent> events,
         bool elevated,
-        string? failure) =>
+        string? failure, long received, long dropped, long? providerLost, string? sessionName,
+        EtwSessionFailureKind failureKind = EtwSessionFailureKind.None, int? nativeCode = null) =>
         new(
             started,
             ended,
@@ -358,7 +380,7 @@ internal sealed class EtwTelemetryService
             events.Count(item => item.Kind == "DISCONNECT"),
             events.Count(item => item.Kind == "RETRANSMIT"),
             elevated,
-            failure);
+            failure, received, dropped, providerLost, sessionName, failureKind, nativeCode);
 
     private static bool IsElevated()
     {
@@ -390,7 +412,7 @@ internal sealed class EtwTelemetryService
         }
     }
 
-    private static int NormalizePort(int value) =>
+    internal static int NormalizePort(int value) =>
         value is >= 0 and <= 65535 ? value : 0;
 
     private static bool IsIpv6(EtwNetworkEvent item) =>

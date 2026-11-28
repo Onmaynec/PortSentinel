@@ -4,7 +4,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)](docs/COMPATIBILITY.md)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)](src/PortSentinel/PortSentinel.csproj)
-[![Version](https://img.shields.io/badge/version-0.5.8-00d4ff)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.5.9-00d4ff)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Полноэкранная Windows TUI для ETW telemetry, безопасного session control, SQLite archive и explainable network diagnostics.**
@@ -16,19 +16,16 @@
 > [!IMPORTANT]
 > PortSentinel — самостоятельный `portsentinel.exe`. Он не перехватывает packet payload, не расшифровывает TLS и не является malware scanner.
 
-## Что нового в 0.5.8 🛡️
+## Что нового в 0.5.9 — Telemetry Stabilization
 
-- новая панель **ETW Session Guard**;
-- preflight inventory активных ETW session names;
-- разделение собственных `PortSentinel-*` и foreign sessions;
-- 15-секундный Guarded Capture с сохранением в SQLite;
-- diagnostics попыток запуска, backend и snapshot fallback;
-- best-effort classification access denied, name collision, resource limit и unavailable session;
-- один bounded retry только при вероятном name collision;
-- JSON/Markdown exports inventory и capture diagnostics;
-- dry-run cleanup orphan sessions с обязательным подтверждением `Y`;
-- cleanup разрешён только для session names с префиксом `PortSentinel-`;
-- Installer Watch v0.5.7 полностью сохранён во вложенной панели.
+- ограничение памяти ETW: по умолчанию 5000 событий, переменная `PORTSENTINEL_EVENT_LIMIT` (1–100 000);
+- счётчики полученных, сохранённых, отброшенных событий и потерь ETW, когда доступны;
+- фактические временные метки ETW, проверка завершения обработчика и отмена через Ctrl+C;
+- реестр сессий с PID, временем старта и идентификатором экземпляра;
+- cleanup только зарегистрированных осиротевших сессий, повторная проверка владельца;
+- типизированные ошибки и фактическое имя попытки ETW;
+- обязательная проверка ZIP и SHA-256, резервная копия и откат при ошибке замены или проверки EXE;
+- регрессионный проект `PortSentinel.Tests` и проверка версии portable EXE в CI.
 
 ## Основные возможности ✨
 
@@ -54,7 +51,7 @@
 
 1. Session Guard получает список активных ETW session names.
 2. PortSentinel выполняет bounded 15-секундный capture.
-3. При вероятном name collision допускается один короткий retry.
+3. При подтверждённом name collision допускается один короткий retry.
 4. При отказе используется snapshot fallback через Windows IP Helper API.
 5. Capture сохраняется в SQLite, а diagnostics можно экспортировать в JSON или Markdown.
 
@@ -66,7 +63,7 @@ Inventory показывает:
 
 - количество активных sessions;
 - session names;
-- собственные sessions с префиксом `PortSentinel-`;
+- сессии, подтверждённые локальным реестром PortSentinel;
 - foreign sessions;
 - ошибку inventory, если Windows не разрешила query.
 
@@ -77,11 +74,11 @@ Inventory не показывает packet data и не изменяет logger 
 Cleanup предназначен для orphan sessions после аварийного завершения приложения.
 
 - сначала показывается dry-run список;
-- foreign sessions исключаются по ownership filter;
+- чужие, незарегистрированные и активные сессии исключаются;
 - выполнение начинается только после нажатия `Y`;
-- перед cleanup необходимо закрыть другие экземпляры PortSentinel.
+- перед остановкой повторно проверяются регистрация и завершение владельца.
 
-Другой активный экземпляр PortSentinel также использует префикс `PortSentinel-`, поэтому его capture может быть остановлен подтверждённым cleanup.
+Старые сессии v0.5.8 без записи в реестре не останавливаются. Если принадлежность или состояние владельца неизвестны, cleanup пропускает сессию.
 
 ## Installer Watch
 
@@ -113,7 +110,7 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 
 ## Быстрый старт ⚡
 
-1. Скачайте `PortSentinel-0.5.8-win-x64.zip` из Releases.
+1. Скачайте `PortSentinel-0.5.9-win-x64.zip` из Releases.
 2. Сверьте архив с `.sha256`.
 3. Полностью распакуйте ZIP в отдельную папку.
 4. Для kernel ETW запустите `portsentinel.exe` от администратора.
@@ -151,15 +148,16 @@ portsentinel.exe --help
 git clone https://github.com/Onmaynec/PortSentinel.git
 cd PortSentinel
 dotnet build PortSentinel.sln -c Release
+dotnet test PortSentinel.sln -c Release
 dotnet run --project src/PortSentinel/PortSentinel.csproj
 ```
 
 ## Roadmap 🗺️
 
-- `0.5.x` — automated tests и documented failure-code mapping;
+- `0.5.9` — стабилизация телеметрии, реестр сессий, проверяемые обновления и тесты;
 - `0.6.0` — read-only Firewall correlation и безопасные managed rules;
 - `1.0.0` — стабильные schemas, подписанные релизы и backward compatibility.
 
 ---
 
-**PortSentinel 0.5.8** · Windows 10/11 x64 · .NET 8 · MIT
+**PortSentinel 0.5.9** · Windows 10/11 x64 · .NET 8 · MIT
