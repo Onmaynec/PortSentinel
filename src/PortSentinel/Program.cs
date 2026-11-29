@@ -41,6 +41,15 @@ internal static class Program
             return snapshot.Complete ? 0 : 1;
         }
 
+        if (args.Contains("--firewall-health-json", StringComparer.OrdinalIgnoreCase))
+        {
+            var journal = new FirewallJournal(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PortSentinel", "firewall-journal"));
+            var health = new ManagedFirewallService(new WindowsFirewallBackend(), journal).Diagnose();
+            Console.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, health }, new JsonSerializerOptions { WriteIndented = true }));
+            return health.Complete ? 0 : 1;
+        }
+
         var terminal = new Terminal(animationsEnabled);
         var updater = new GitHubUpdateService("Onmaynec", "PortSentinel", Version);
 
@@ -62,7 +71,7 @@ internal static class Program
 
         try
         {
-            Console.Title = $"PortSentinel {Version} — Managed Firewall";
+            Console.Title = $"PortSentinel {Version} — Firewall Reliability";
             var network = new NetworkSnapshotService();
             var store = new SessionStore();
             var dns = new DnsCorrelationService();
@@ -174,13 +183,14 @@ internal static class Program
     {
         Console.WriteLine("PortSentinel — интерактивный монитор сетевой активности Windows");
         Console.WriteLine();
-        Console.WriteLine("v0.6.0: Firewall Center, собственные правила, предварительный план и откат.");
+        Console.WriteLine("v0.6.1: диагностика правил, восстановление журнала и надёжность временных правил.");
         Console.WriteLine("Запуск без аргументов открывает полноэкранную панель.");
         Console.WriteLine();
         Console.WriteLine("Параметры:");
         Console.WriteLine("  --version         Показать версию");
         Console.WriteLine("  --check-update    Проверить обновления через GitHub Releases");
         Console.WriteLine("  --firewall-inspect-json  Снимок Windows Firewall (только чтение)");
+        Console.WriteLine("  --firewall-health-json   Сверка журнала и Windows Firewall (без изменения правил)");
         Console.WriteLine("  --no-animation    Отключить анимации");
         Console.WriteLine("  --help            Показать справку");
     }

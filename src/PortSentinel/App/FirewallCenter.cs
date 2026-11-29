@@ -23,6 +23,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
             terminal.WriteLine("  [3] Создать правило для приложения (предварительный план)");
             terminal.WriteLine("  [4] Журнал, статус и откат своих правил");
             terminal.WriteLine("  [5] Экспорт инвентаризации JSON");
+            terminal.WriteLine("  [6] Диагностика и восстановление журнала");
             terminal.WriteLine("  Q / Esc — назад");
             var key = Console.ReadKey(true).Key;
             try
@@ -39,6 +40,8 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
                         await ShowJournalAsync(token); break;
                     case ConsoleKey.D5: case ConsoleKey.NumPad5:
                         await ExportAsync(token); break;
+                    case ConsoleKey.D6: case ConsoleKey.NumPad6:
+                        await ShowHealthAsync(token); break;
                     case ConsoleKey.Q: case ConsoleKey.Escape: return;
                 }
             }
@@ -61,6 +64,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
             terminal.WriteLine($"    Входящие по умолчанию: {profile.DefaultInbound}; исходящие: {profile.DefaultOutbound}; блок всех входящих: {profile.BlockAllInbound}");
         }
         terminal.WriteLine($"  Правил: {snapshot.Rules.Count}; администратор: {snapshot.Elevated}; состояние локальной политики: {snapshot.ModifyState?.ToString() ?? "неизвестно"}");
+        terminal.WriteLine("  " + ManagedFirewallService.PolicyStatus(snapshot));
         foreach (string warning in snapshot.Warnings) terminal.WriteLine("  Внимание: " + Safe(warning), ConsoleColor.Yellow);
         terminal.WriteLine("  Поиск по имени, приложению, группе (пусто — все правила):");
         string filter = Console.ReadLine() ?? "";
@@ -142,7 +146,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         terminal.WriteLine("  Будет добавлено только это правило. Существующие правила и политики не меняются.");
         terminal.WriteLine("  Allow может открыть сетевой доступ; Block может нарушить работу приложения.", ConsoleColor.Yellow);
         if (minutes > 0) terminal.WriteLine("  Удаление по сроку работает при запущенном PortSentinel; при штатном выходе — досрочно; после сбоя — проверка при следующем запуске. До очистки правило остаётся в Windows.", ConsoleColor.Yellow);
-        terminal.WriteLine("  Введите Y для выполнения именно этого плана; остальное — отмена.", ConsoleColor.Yellow);
+        terminal.WriteLine("  План действителен не более 5 минут. Введите Y для выполнения; остальное — отмена.", ConsoleColor.Yellow);
         if (!string.Equals(Console.ReadLine()?.Trim(), "Y", StringComparison.OrdinalIgnoreCase)) return;
         token.ThrowIfCancellationRequested();
         var result = await terminal.RunWithSpinnerAsync("Применение подтверждённого плана",
@@ -170,11 +174,51 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         terminal.Rule("DRY RUN — ОТКАТ");
         ShowRule(plan.Rule);
         terminal.WriteLine("  Удаляется только неизменённое правило из локального журнала; при конфликте ничего не меняется.");
-        terminal.WriteLine("  Введите Y для подтверждения:");
+        terminal.WriteLine("  План действителен 5 минут в этом экземпляре. Введите Y для подтверждения:");
         if (!string.Equals(Console.ReadLine()?.Trim(), "Y", StringComparison.OrdinalIgnoreCase)) return;
         token.ThrowIfCancellationRequested();
         var result = await terminal.RunWithSpinnerAsync("Проверка и откат", Task.Run(() => firewall.Rollback(plan, plan.Confirmation), token));
         Message("Результат", result.Message, result.Success ? ConsoleColor.Green : ConsoleColor.Yellow);
+    }
+
+    private async Task ShowHealthAsync(CancellationToken token)
+    {
+        var health = await terminal.RunWithSpinnerAsync("Диагностика правил и журнала", Task.Run(firewall.Diagnose, token));
+        terminal.Clear();
+        terminal.Rule("СОСТОЯНИЕ БРАНДМАУЭРА");
+        terminal.WriteLine("  " + Safe(health.Policy));
+        terminal.WriteLine($"  Снимок: {health.CapturedAt.ToLocalTime():O}; полный: {health.Complete}");
+        terminal.WriteLine($"  Записи: {health.Journal.Records.Count}; ошибки: {health.Journal.Errors.Count}; незавершённые файлы: {health.Journal.TemporaryFiles.Count}");
+        foreach (var group in health.Rules.GroupBy(r => r.Observed))
+            terminal.WriteLine($"  {group.Key}: {group.Count()}, истёкших: {group.Count(r => r.Expired)}");
+        foreach (var error in health.Journal.Errors.Take(6).Concat(health.Snapshot.Warnings.Take(6)))
+            terminal.WriteLine("  " + Safe(error), ConsoleColor.Yellow);
+        terminal.WriteLine("  [1] Подробности правил   [2] Экспорт диагностики JSON");
+        terminal.WriteLine("  [3] Восстановить состояния незавершённых операций (только журнал)");
+        terminal.WriteLine("  Любая другая клавиша — назад");
+        switch (Console.ReadKey(true).Key)
+        {
+            case ConsoleKey.D1: case ConsoleKey.NumPad1:
+                var selected = Choose("СОСТОЯНИЕ ПРАВИЛ", health.Rules,
+                    r => $"{r.Observed}/{r.JournalState} {(r.Expired ? "ИСТЁК" : "")} {r.Name}");
+                if (selected is not null) Message("Диагностика", selected.Name + ": " + selected.Detail, ConsoleColor.White);
+                break;
+            case ConsoleKey.D2: case ConsoleKey.NumPad2:
+                string file = Path.Combine(reportsDirectory, $"firewall-health-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
+                await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new { schemaVersion = 1, health },
+                    new JsonSerializerOptions { WriteIndented = true }), token);
+                Message("Экспорт", file, ConsoleColor.Green);
+                break;
+            case ConsoleKey.D3: case ConsoleKey.NumPad3:
+                terminal.WriteLine("  Повторная проверка обновит только подтверждаемые записи журнала. Правила Windows не меняются. Введите Y:");
+                if (!string.Equals(Console.ReadLine()?.Trim(), "Y", StringComparison.OrdinalIgnoreCase)) return;
+                var result = await terminal.RunWithSpinnerAsync("Сверка журнала", Task.Run(firewall.ReconcilePending, token));
+                terminal.Clear(); terminal.Rule("ВОССТАНОВЛЕНИЕ");
+                terminal.WriteLine($"  Уточнено: {result.Updated}; отложено: {result.Deferred}");
+                foreach (var message in result.Messages.Take(10)) terminal.WriteLine("  " + Safe(message), ConsoleColor.Yellow);
+                Back();
+                break;
+        }
     }
 
     private async Task ExportAsync(CancellationToken token)

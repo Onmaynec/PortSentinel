@@ -238,6 +238,218 @@ public sealed class FirewallTests : IDisposable
     }
 
     [Fact]
+    public void PermanentPlanExpiresAndRollbackIsSingleUseAndInstanceBound()
+    {
+        var expired = Plan();
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.False(_service.Apply(expired, expired.Confirmation).Success);
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        var rollback = _service.PlanRollback(plan.Id);
+        var other = new ManagedFirewallService(_backend, _journal, _clock);
+        Assert.False(other.Rollback(rollback, rollback.Confirmation).Success);
+        var altered = rollback with { ValidUntil = rollback.ValidUntil.AddMinutes(10) };
+        Assert.False(_service.Rollback(altered, altered.Confirmation).Success);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.False(_service.Rollback(rollback, rollback.Confirmation).Success);
+        var fresh = _service.PlanRollback(plan.Id);
+        Assert.True(_service.Rollback(fresh, fresh.Confirmation).Success);
+        Assert.False(_service.Rollback(fresh, fresh.Confirmation).Success);
+        Assert.Equal(1, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public void RollbackRevisionRejectsChangedHistoryAcrossInstances()
+    {
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        var stale = _service.PlanRollback(plan.Id);
+        var other = new ManagedFirewallService(_backend, _journal, _clock);
+        _backend.ModifyState = 1;
+        var fresh = other.PlanRollback(plan.Id);
+        Assert.False(other.Rollback(fresh, fresh.Confirmation).Success);
+        _backend.ModifyState = 0;
+        Assert.False(_service.Rollback(stale, stale.Confirmation).Success);
+        Assert.Equal(0, _backend.RemoveCalls);
+        Assert.Single(_backend.Rules);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(99)]
+    public void PolicyChangeDefersRollbackAndExpiry(int state)
+    {
+        var plan = Plan(TimeSpan.FromMinutes(1));
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        _backend.ModifyState = state;
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal(0, _service.SweepExpired());
+        var rollback = _service.PlanRollback(plan.Id);
+        Assert.False(_service.Rollback(rollback, rollback.Confirmation).Success);
+        Assert.Equal(0, _backend.RemoveCalls);
+        Assert.NotEmpty(_service.Diagnose().Policy);
+        _backend.ModifyState = 0;
+        Assert.Equal(1, _service.SweepExpired());
+        Assert.Empty(_backend.Rules);
+    }
+
+    [Fact]
+    public void HealthDistinguishesKnownDriftAndUnregisteredRules()
+    {
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        var foreign = Plan().Rule;
+        _backend.Rules.Add(foreign);
+        var health = _service.Diagnose();
+        Assert.Contains(health.Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Exact);
+        Assert.Contains(health.Rules, r => r.Id == null && r.Observed == FirewallObservedState.Unregistered);
+        _backend.Rules[0] = plan.Rule with { RemotePorts = "80" };
+        Assert.Contains(_service.Diagnose().Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Changed);
+        _backend.Rules.Add(plan.Rule);
+        Assert.Contains(_service.Diagnose().Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Duplicate);
+        _backend.Rules.RemoveAll(r => r.Name == plan.Rule.Name);
+        Assert.Contains(_service.Diagnose().Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Missing);
+        _backend.Incomplete = true;
+        Assert.Contains(_service.Diagnose().Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Unknown);
+        Assert.Equal(0, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public void ReappearedRuleNeverBecomesManagedAgain()
+    {
+        var plan = Plan(TimeSpan.FromMinutes(1));
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        var rollback = _service.PlanRollback(plan.Id);
+        Assert.True(_service.Rollback(rollback, rollback.Confirmation).Success);
+        _backend.Rules.Add(plan.Rule);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Contains(_service.Diagnose().Rules, r => r.Observed == FirewallObservedState.Reappeared);
+        Assert.Equal(0, _service.SweepExpired());
+        Assert.Throws<InvalidOperationException>(() => _service.PlanRollback(plan.Id));
+        Assert.Equal(1, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public void RecoveryUpdatesOnlyPendingMetadataAndNeverReplaysSystemCalls()
+    {
+        var plan = Plan();
+        _backend.ThrowAfterCreate = true;
+        Assert.False(_service.Apply(plan, plan.Confirmation).Success);
+        var restarted = new ManagedFirewallService(_backend, _journal, _clock);
+        Assert.Equal(1, restarted.ReconcilePending().Updated);
+        Assert.Equal(ManagedRuleState.Applied, Assert.Single(restarted.Journal()).State);
+        Assert.Equal(1, _backend.CreateCalls);
+        Assert.Equal(0, _backend.RemoveCalls);
+        Assert.Equal(0, restarted.ReconcilePending().Updated);
+
+        _backend.ThrowAfterRemove = true;
+        var rollback = restarted.PlanRollback(plan.Id);
+        Assert.False(restarted.Rollback(rollback, rollback.Confirmation).Success);
+        Assert.Equal(1, restarted.ReconcilePending().Updated);
+        Assert.Equal(ManagedRuleState.Removed, Assert.Single(restarted.Journal()).State);
+        Assert.Equal(1, _backend.RemoveCalls);
+        Assert.Equal(0, restarted.ReconcilePending().Updated);
+    }
+
+    [Fact]
+    public void RecoveryDefersConflictsAndIncompleteSnapshots()
+    {
+        var plan = Plan();
+        _backend.ThrowAfterCreate = true;
+        Assert.False(_service.Apply(plan, plan.Confirmation).Success);
+        _backend.Incomplete = true;
+        Assert.Equal(1, _service.ReconcilePending().Deferred);
+        _backend.Incomplete = false;
+        _backend.Rules[0] = plan.Rule with { Action = FirewallAction.Allow };
+        Assert.Equal(1, _service.ReconcilePending().Deferred);
+        Assert.Equal(ManagedRuleState.PendingCreate, Assert.Single(_service.Journal()).State);
+        Assert.Equal(0, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public void DiagnosticShowsDamagedJournalWhilePreservingValidRecordsAndTempFiles()
+    {
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        string directory = Path.Combine(_root, "journal");
+        string broken = Path.Combine(directory, "broken.json");
+        string partial = Path.Combine(directory, "partial.json.tmp");
+        File.WriteAllText(broken, "{ invalid");
+        File.WriteAllText(partial, "interrupted");
+        var health = _service.Diagnose();
+        Assert.False(health.Complete);
+        Assert.Single(health.Journal.Records);
+        Assert.Single(health.Journal.Errors);
+        Assert.Single(health.Journal.TemporaryFiles);
+        Assert.Throws<InvalidDataException>(() => _service.ReconcilePending());
+        Assert.True(File.Exists(partial));
+        Assert.Equal(1, _backend.CreateCalls);
+        Assert.Equal(0, _backend.RemoveCalls);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("unverified")]
+    [InlineData("invalid-port")]
+    public void MalformedJournalRecordsFailClosed(string damage)
+    {
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        string file = Path.Combine(_root, "journal", plan.Id.ToString("N") + ".json");
+        string json = File.ReadAllText(file);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        switch (damage)
+        {
+            case "missing": node.Remove("Verified"); break;
+            case "unverified": node["Verified"] = false; break;
+            case "invalid-port": node["Rule"]!["RemotePorts"] = "bad"; break;
+        }
+        string changed = damage == "duplicate" ? json.Insert(1, "\"Verified\":true,") : node.ToJsonString();
+        File.WriteAllText(file, changed);
+        Assert.False(_service.Diagnose().Journal.Complete);
+        Assert.Throws<InvalidDataException>(() => _service.PlanRollback(plan.Id));
+        Assert.Equal(0, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public void BusyJournalHealthReportsUnknownWithoutMutation()
+    {
+        var plan = Plan();
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        using var held = _journal.Lock();
+        var other = new ManagedFirewallService(_backend, _journal, _clock);
+        var health = other.Diagnose();
+        Assert.False(health.Complete);
+        Assert.Contains(health.Rules, r => r.Observed == FirewallObservedState.Unknown);
+        Assert.Equal(0, _backend.RemoveCalls);
+    }
+
+    [Fact]
+    public async Task ConcurrentConfirmedCreationIsAppliedAtMostOnce()
+    {
+        var plan = Plan();
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() => _service.Apply(plan, plan.Confirmation))));
+        Assert.Single(attempts.Where(r => r.Success));
+        Assert.Equal(1, _backend.CreateCalls);
+        Assert.Single(_service.Journal());
+    }
+
+    [Fact]
+    public async Task ConcurrentExpiryAndRollbackNeverRemoveTwice()
+    {
+        var plan = Plan(TimeSpan.FromMinutes(1));
+        Assert.True(_service.Apply(plan, plan.Confirmation).Success);
+        var rollback = _service.PlanRollback(plan.Id);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        await Task.WhenAll(Task.Run(() => _service.SweepExpired()), Task.Run(() => _service.Rollback(rollback, rollback.Confirmation)));
+        Assert.Equal(1, _backend.RemoveCalls);
+        Assert.Equal(ManagedRuleState.Removed, Assert.Single(_service.Journal()).State);
+    }
+
+    [Fact]
     public void ReadOnlyInventoryAndScopedRoundTripInWindowsCi()
     {
         if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("PORTSENTINEL_FIREWALL_SMOKE") != "1")
@@ -258,27 +470,35 @@ public sealed class FirewallTests : IDisposable
         }
 
         // Только уникальный временный путь fixture.exe, который никогда не запускается.
-        var service = new ManagedFirewallService(backend, _journal);
-        var plan = service.PlanCreate(Application, FirewallDirection.Outbound, FirewallAction.Block,
-            selected.Profile, 6, "*", "443", TimeSpan.FromMinutes(5));
-        try
+        var clock = new FakeClock();
+        var service = new ManagedFirewallService(backend, _journal, clock);
+        foreach (var (protocol, direction) in new[] { (6, FirewallDirection.Outbound), (17, FirewallDirection.Inbound), (256, FirewallDirection.Outbound) })
         {
-            var result = service.Apply(plan, plan.Confirmation);
-            Assert.True(result.Success, result.Message);
-            _output.WriteLine("Managed COM create/readback confirmed.");
-        }
-        finally
-        {
-            var pending = service.Journal().SingleOrDefault(r => r.Id == plan.Id && r.State != ManagedRuleState.Removed);
-            if (pending is not null)
+            var plan = service.PlanCreate(Application, direction, FirewallAction.Block,
+                selected.Profile, protocol, "*", protocol == 256 ? "*" : "443", TimeSpan.FromMinutes(5));
+            try
             {
-                var rollback = service.PlanRollback(plan.Id);
-                var result = service.Rollback(rollback, rollback.Confirmation);
+                var result = service.Apply(plan, plan.Confirmation);
                 Assert.True(result.Success, result.Message);
-                _output.WriteLine("Managed COM rollback confirmed.");
+                Assert.Contains(service.Diagnose().Rules, r => r.Id == plan.Id && r.Observed == FirewallObservedState.Exact);
+                _output.WriteLine($"Managed COM create/readback confirmed: {protocol}/{direction}.");
+                // Проверяем реальное удаление по истечении, не ожидая 5 минут.
+                clock.Advance(TimeSpan.FromMinutes(6));
+                Assert.Equal(1, service.SweepExpired());
+                _output.WriteLine($"Managed COM expiry confirmed: {protocol}/{direction}.");
             }
+            finally
+            {
+                var pending = service.Journal().SingleOrDefault(r => r.Id == plan.Id && r.State != ManagedRuleState.Removed);
+                if (pending is not null)
+                {
+                    var rollback = service.PlanRollback(plan.Id);
+                    var result = service.Rollback(rollback, rollback.Confirmation);
+                    Assert.True(result.Success, result.Message);
+                }
+            }
+            Assert.DoesNotContain(backend.Read().Rules, r => r.Name == plan.Rule.Name);
         }
-        Assert.DoesNotContain(backend.Read().Rules, r => r.Name == plan.Rule.Name);
     }
 
     private sealed class FakeClock : TimeProvider

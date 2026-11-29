@@ -48,6 +48,8 @@ internal sealed class WindowsFirewallBackend : IFirewallBackend
                 }
 
                 rulesObject = policy.Rules;
+                dynamic collection = rulesObject;
+                int countBefore = Convert.ToInt32(collection.Count);
                 int unreadable = 0;
                 foreach (object item in (System.Collections.IEnumerable)rulesObject)
                 {
@@ -55,6 +57,9 @@ internal sealed class WindowsFirewallBackend : IFirewallBackend
                     catch (Exception) { unreadable++; }
                     finally { Release(item); }
                 }
+                int countAfter = Convert.ToInt32(collection.Count);
+                if (countBefore != countAfter || rules.Count + unreadable != countAfter)
+                    warnings.Add($"Инвентаризация изменилась во время чтения ({countBefore} → {countAfter}); повторите снимок.");
                 if (unreadable > 0) warnings.Add($"Не удалось прочитать правил: {unreadable}.");
             }
             catch (Exception ex) { warnings.Add($"Windows Firewall: {ex.Message}"); }
@@ -83,6 +88,8 @@ internal sealed class WindowsFirewallBackend : IFirewallBackend
                 policyObject = CreateCom("HNetCfg.FwPolicy2");
                 dynamic policy = policyObject;
                 rulesObject = policy.Rules;
+                if (Convert.ToInt32(policy.LocalPolicyModifyState) != 0)
+                    throw new InvalidOperationException("Локальная политика изменилась перед Add.");
                 // Проверка непосредственно перед Add: API может заменить правило с тем же именем.
                 if (FindNamed(rulesObject, rule.Name).Count != 0)
                     throw new InvalidOperationException("Имя уже используется. Правило не изменено.");
@@ -110,6 +117,13 @@ internal sealed class WindowsFirewallBackend : IFirewallBackend
                 if (!ManagedFirewallService.MatchesNewRule(rule, ReadRule(ruleObject)))
                     throw new InvalidOperationException("Windows не подтвердила параметры нового правила до добавления.");
                 // Настройки задаются на новом объекте, а не на существующем правиле.
+                if (Convert.ToInt32(policy.LocalPolicyModifyState) != 0)
+                    throw new InvalidOperationException("Локальная политика изменилась перед Add.");
+                foreach (FirewallProfiles profile in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
+                    if (rule.Profiles.HasFlag(profile) && !Convert.ToBoolean(policy.FirewallEnabled[(int)profile]))
+                        throw new InvalidOperationException("Выбранный профиль отключён перед Add.");
+                if (FindNamed(rulesObject, rule.Name).Count != 0)
+                    throw new InvalidOperationException("Имя уже используется перед Add.");
                 dynamic rules = rulesObject;
                 rules.Add(value);
             }
@@ -131,6 +145,7 @@ internal sealed class WindowsFirewallBackend : IFirewallBackend
                 List<FirewallRule> matches = FindNamed(rulesObject, expected.Name);
                 if (matches.Count != 1 || !ManagedFirewallService.SameRule(expected, matches[0]))
                     return false;
+                if (Convert.ToInt32(policy.LocalPolicyModifyState) != 0) return false;
                 dynamic rules = rulesObject;
                 rules.Remove(expected.Name);
                 return FindNamed(rulesObject, expected.Name).Count == 0;
