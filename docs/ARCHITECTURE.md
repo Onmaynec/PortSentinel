@@ -1,5 +1,19 @@
 # 🏗️ Архитектура PortSentinel
 
+## Firewall Center (0.6.0)
+
+`FirewallCenter` → `ManagedFirewallService` → `IFirewallBackend` / `WindowsFirewallBackend` (COM API).
+
+- `FirewallCorrelationService` — чистое сопоставление наблюдаемого соединения и кандидатов.
+- `FirewallJournal` — отдельные JSON-записи намерения, резервируемые атомарной заменой и межпроцессной блокировкой.
+- Проверки выполняются на уровне сервиса и непосредственно перед Add/Remove в адаптере.
+- У UI есть только создание своего правила и его откат, без операции изменения сторонних правил.
+- Фоновая проверка срока работает с подтверждённой политикой временных правил. SQLite-схема не меняется.
+
+Подробнее: [FIREWALL.md](FIREWALL.md).
+
+## ETW (0.5.9)
+
 PortSentinel 0.5.9 стабилизирует ETW Session Guard поверх существующего read-only capture pipeline. Новый слой выполняет preflight inventory, сохраняет диагностику backend/fallback и предоставляет отдельный owned-only cleanup для orphan sessions.
 
 ```mermaid

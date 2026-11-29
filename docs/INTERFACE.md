@@ -16,6 +16,8 @@ PortSentinel запускается как самостоятельная пол
 
 ## Экраны
 
+- **Firewall Center** (пункт 5) — профили, правила, поиск, корреляция, dry run создания и журнал отката. См. [FIREWALL.md](FIREWALL.md).
+
 - **Live Network Monitor** — обновление TCP/UDP приблизительно раз в секунду;
 - **Listening Ports** — TCP listeners и UDP endpoints;
 - **Active Connections** — текущие TCP-соединения;

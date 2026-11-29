@@ -38,7 +38,9 @@ jobs:
         run: dotnet build PortSentinel.sln --configuration Release --no-restore
 
       - name: Regression tests
-        run: dotnet test PortSentinel.sln --configuration Release --no-build --logger "trx;LogFileName=stability.trx"
+        env:
+          PORTSENTINEL_FIREWALL_SMOKE: "1"
+        run: dotnet test PortSentinel.sln --configuration Release --no-build --logger "trx;LogFileName=stability.trx" --logger "console;verbosity=detailed"
 
       - name: Publish smoke build
         run: >-
