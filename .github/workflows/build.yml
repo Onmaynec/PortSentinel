@@ -74,6 +74,28 @@ jobs:
           $health = ($json -join "`n") | ConvertFrom-Json
           if ($health.schemaVersion -ne 1 -or !$health.health.Complete -or $health.health.Snapshot.Profiles.Count -ne 3) { throw "Unexpected health report" }
 
+      - name: Verify Control Center portable CLI
+        shell: pwsh
+        run: |
+          $exe = './artifacts/PortSentinel/portsentinel.exe'
+          $json = & $exe --control-center-info-json
+          if ($LASTEXITCODE -ne 0) { throw "Control Center info failed" }
+          $data = ($json -join "`n") | ConvertFrom-Json
+          if ($data.schemaVersion -ne 1 -or $data.sections.Count -ne 8 -or $data.routes.Count -ne 47 -or $data.overview.Parts.Count -ne 5) { throw "Unexpected catalog/overview" }
+          if (@($data.routes.Id | Sort-Object -Unique).Count -ne 47) { throw "Duplicate routes" }
+          foreach ($id in @('network.all','session.record','etw.guarded','archive.timeline','analysis.installer','firewall.create','firewall.health','system.update')) {
+            if ($id -notin $data.routes.Id) { throw "Missing route $id" }
+          }
+          foreach ($viewport in @(@(100,28), @(40,15), @(30,12))) {
+            $width = $viewport[0]; $height = $viewport[1]
+            $frame = @(& $exe --control-center-preview $width $height)
+            if ($LASTEXITCODE -ne 0 -or $frame.Count -ne ($height - 1)) { throw "Preview height mismatch" }
+            if (@($frame | Where-Object { $_.Length -gt ($width - 1) }).Count -ne 0) { throw "Preview width mismatch" }
+            if (($frame -join "`n") -notmatch 'PORTSENTINEL' -or ($frame -join "`n") -notmatch 'Ctrl\+K') { throw "Preview missing navigation" }
+            Write-Host "Preview ${width}x${height}"
+            $frame | ForEach-Object { Write-Host $_ }
+          }
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

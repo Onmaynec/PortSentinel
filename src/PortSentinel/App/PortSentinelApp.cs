@@ -111,7 +111,9 @@ internal sealed class PortSentinelApp
         _terminal.WriteLine("  ↑/↓ или W/S — выбор   Enter — открыть   0/Q/Esc — выход", ConsoleColor.DarkGray);
     }
 
-    private Task OpenSelectedAsync(CancellationToken cancellationToken) => Menu[_selected].Key switch
+    private Task OpenSelectedAsync(CancellationToken cancellationToken) => OpenAsync(Menu[_selected].Key, cancellationToken);
+
+    internal Task OpenAsync(string key, CancellationToken cancellationToken) => key switch
     {
         "1" => ShowLiveAsync(cancellationToken),
         "2" => ShowSnapshotAsync("LISTENING PORTS", static entry => entry.IsListener, cancellationToken),

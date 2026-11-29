@@ -87,7 +87,7 @@ internal sealed class PortSentinelV57App
         _terminal.WriteLine("  ↑/↓ или W/S — выбор   Enter — открыть   Q/Esc — выход", ConsoleColor.DarkGray);
     }
 
-    private Task OpenAsync(string key, CancellationToken token) => key switch
+    internal Task OpenAsync(string key, CancellationToken token) => key switch
     {
         "1" => GuidedWatchAsync(8, 30, token),
         "2" => GuidedWatchAsync(10, 60, token),

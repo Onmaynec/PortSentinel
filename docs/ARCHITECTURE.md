@@ -1,5 +1,14 @@
 # 🏗️ Архитектура PortSentinel
 
+## Control Center (0.7.0)
+
+`Program` собирает существующие сервисы и рабочие процессы, а `ControlCatalog` предоставляет прямые типизированные маршруты.
+`ControlCenterApp` владеет состоянием выбранного раздела/действия и поиска; версии больше не являются обязательной структурой навигации.
+`ControlOverviewService` читает сеть, инвентарь ETW, Firewall и две истории независимо, не выполняя системных мутаций.
+`WorkspaceSelection`, `WorkspaceText`, `WorkspaceFrame`, `WorkspaceDisplay` и `WorkspaceDialog` — переиспользуемые компоненты;
+`NetworkWorkspace` использует их для таблицы, фильтра, сортировки и подробностей. Чистые функции компоновки тестируются без консоли.
+Прежние экраны остаются рабочими процессами; `--legacy-menu` сохраняет старый вход. Сервисные и SQLite-схемы прежние.
+
 ## Firewall Center (0.6.1)
 
 `FirewallCenter` → `ManagedFirewallService` → `IFirewallBackend` / `WindowsFirewallBackend` (COM API).

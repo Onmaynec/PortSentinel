@@ -4,7 +4,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)](docs/COMPATIBILITY.md)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)](src/PortSentinel/PortSentinel.csproj)
-[![Version](https://img.shields.io/badge/version-0.6.1-00d4ff)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.7.0-00d4ff)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Полноэкранная Windows TUI для ETW telemetry, безопасного session control, SQLite archive и explainable network diagnostics.**
@@ -16,7 +16,18 @@
 > [!IMPORTANT]
 > PortSentinel — самостоятельный `portsentinel.exe`. Он не перехватывает packet payload, не расшифровывает TLS и не является malware scanner.
 
-## Что нового в 0.6.1 — Firewall Reliability
+## Что нового в 0.7.0 — Control Center Reengineering
+
+- единая монохромная оболочка: обзор, сеть, сессии, ETW, архив, анализ, Firewall и система;
+- 47 прямых действий вместо навигации по версиям; глобальный поиск по Ctrl+K;
+- обзор сетевого снимка, инвентаризации ETW, Firewall и последних записей SQLite с независимой обработкой ошибок;
+- новая таблица соединений: фильтр по тексту, протоколу и внешним адресам, числовая сортировка портов, страницы и карточка строки;
+- адаптивная оболочка, построчная перерисовка только изменившихся строк, восстановление позиции выбранной записи после обновления;
+- `--control-center-preview`, `--control-center-info-json`, совместимый режим `--legacy-menu`.
+
+Существующие операции, базы SQLite, журнал Firewall и подтверждения не изменены. Подробно: [Интерфейс](docs/INTERFACE.md).
+
+## 0.6.1 — Firewall Reliability
 
 - диагностика фактического состояния собственных правил: совпадение, отсутствие, изменение, дубликат, неопределённость, незарегистрированное и повторно появившееся правило;
 - сверка незавершённых операций с Windows без повторного Add/Remove;
@@ -68,7 +79,7 @@
 
 ## Firewall Center
 
-Откройте пункт **5** в главном меню. Просмотр правил и JSON-экспорт не требуют изменения системы. Для создания выберите локальный EXE, действие, направление, профиль, протокол и срок. Прочитайте полный план и подтвердите `Y`.
+Откройте раздел **6 Firewall** в главной панели. Просмотр правил и JSON-экспорт не требуют изменения системы. Для создания выберите локальный EXE, действие, направление, профиль, протокол и срок. Прочитайте полный план и подтвердите `Y`.
 Журнал хранит историю и ожидаемые параметры; команда отката повторно проверяет существующее правило и отказывается от удаления при конфликте.
 
 ```powershell
@@ -112,7 +123,7 @@ Cleanup предназначен для orphan sessions после аварий�
 
 ## Installer Watch
 
-Installer Watch остаётся доступным во вложенной панели:
+Installer Watch доступен напрямую в разделе **5 Анализ**:
 
 - Standard Watch: baseline 8 секунд + watch 30 секунд;
 - Deep Watch: baseline 10 секунд + watch 60 секунд;
@@ -140,7 +151,7 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 
 ## Быстрый старт ⚡
 
-1. Скачайте `PortSentinel-0.6.1-win-x64.zip` из Releases.
+1. Скачайте `PortSentinel-0.7.0-win-x64.zip` из Releases.
 2. Сверьте архив с `.sha256`.
 3. Полностью распакуйте ZIP в отдельную папку.
 4. Для kernel ETW запустите `portsentinel.exe` от администратора.
@@ -149,7 +160,10 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 
 | Клавиша | Действие |
 |---|---|
-| `↑` / `↓` | Выбор пункта меню |
+| `↑` / `↓` | Выбор пункта или строки |
+| `←` / `→`, `0`–`7` | Разделы Control Center |
+| `Ctrl+K` | Поиск всех действий |
+| `PgUp` / `PgDn` | Страницы |
 | `Enter` | Открыть действие или начать capture |
 | `R` | Обновить session inventory |
 | `Y` | Подтвердить owned-session cleanup |
@@ -169,6 +183,9 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 portsentinel.exe --version
 portsentinel.exe --check-update
 portsentinel.exe --no-animation
+portsentinel.exe --control-center-preview 100 28
+portsentinel.exe --control-center-info-json
+portsentinel.exe --legacy-menu
 portsentinel.exe --help
 ```
 
@@ -187,8 +204,9 @@ dotnet run --project src/PortSentinel/PortSentinel.csproj
 - `0.5.9` — стабилизация телеметрии, реестр сессий, проверяемые обновления и тесты;
 - `0.6.0` — read-only Firewall correlation и безопасные managed rules;
 - `0.6.1` — диагностика, восстановление журнала и надёжность управляемых правил;
+- `0.7.0` — единая оболочка, поиск и сетевой workspace;
 - `1.0.0` — стабильные schemas, подписанные релизы и backward compatibility.
 
 ---
 
-**PortSentinel 0.6.1** · Windows 10/11 x64 · .NET 8 · MIT
+**PortSentinel 0.7.0** · Windows 10/11 x64 · .NET 8 · MIT
