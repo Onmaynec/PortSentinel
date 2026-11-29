@@ -1,6 +1,20 @@
 # ⌨️ CLI-команды PortSentinel
 
-> Это целевой CLI-контракт. Команды будут добавляться поэтапно и пока не гарантируются исполняемой версией.
+## Реализованные параметры v0.7.0
+
+```powershell
+portsentinel.exe --help
+portsentinel.exe --version
+portsentinel.exe --check-update
+portsentinel.exe --firewall-inspect-json
+portsentinel.exe --firewall-health-json
+portsentinel.exe --control-center-preview 100 28
+portsentinel.exe --control-center-info-json
+portsentinel.exe --legacy-menu
+portsentinel.exe --no-animation
+```
+
+Ниже — целевой CLI-контракт; команды без -- пока не реализованы.
 
 ## Общие
 

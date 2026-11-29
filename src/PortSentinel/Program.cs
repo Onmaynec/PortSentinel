@@ -50,7 +50,8 @@ internal static class Program
             return health.Complete ? 0 : 1;
         }
 
-        var terminal = new Terminal(animationsEnabled);
+        bool legacy = args.Contains("--legacy-menu", StringComparer.OrdinalIgnoreCase);
+        var terminal = new Terminal(animationsEnabled, monochrome: !legacy);
         var updater = new GitHubUpdateService("Onmaynec", "PortSentinel", Version);
 
         if (args.Contains("--check-update", StringComparer.OrdinalIgnoreCase))
@@ -71,7 +72,7 @@ internal static class Program
 
         try
         {
-            Console.Title = $"PortSentinel {Version} — Firewall Reliability";
+            if (!Console.IsOutputRedirected) Console.Title = $"PortSentinel {Version} — Control Center";
             var network = new NetworkSnapshotService();
             var store = new SessionStore();
             var dns = new DnsCorrelationService();
@@ -140,20 +141,52 @@ internal static class Program
             var sessionGuard = new EtwSessionGuardService(store.ReportsDirectory);
             var firewall = new ManagedFirewallService(new WindowsFirewallBackend(),
                 new FirewallJournal(Path.Combine(Path.GetDirectoryName(store.DatabasePath)!, "firewall-journal")));
-            var app = new PortSentinelV58App(
+            var firewallPanel = new FirewallCenter(terminal, firewall, network, store.ReportsDirectory);
+            var guardPanel = new PortSentinelV58App(
                 terminal,
                 new GuardedEtwCaptureService(etw, sessionGuard),
                 sessionGuard,
                 archive,
                 v57Panel,
-                new FirewallCenter(terminal, firewall, network, store.ReportsDirectory));
+                firewallPanel);
+            var catalog = ControlCatalog.Create(new NetworkWorkspace(terminal, network), legacyPanel, v4Panel, v5Panel,
+                v51Panel, v52Panel, v53Panel, v54Panel, v55Panel, v56Panel, v57Panel, guardPanel, firewallPanel);
+            var overview = new ControlOverviewService(network.CaptureAsync, sessionGuard.Inspect, firewall.Diagnose,
+                token => store.ListSessionsAsync(1, token), token => archive.ListCapturesAsync(1, token));
+            var app = new ControlCenterApp(terminal, catalog, overview);
+
+            // Неинтерактивные read-only проверки оболочки: не запускают expiry worker или маршруты.
+            if (args.Length > 0 && args[0] == "--control-center-preview")
+            {
+                int width = 100, height = 28;
+                if (args.Length != 1 && (args.Length != 3 || !int.TryParse(args[1], out width) ||
+                    !int.TryParse(args[2], out height) || width is < 30 or > 240 || height is < 12 or > 80))
+                {
+                    Console.Error.WriteLine("Использование: --control-center-preview [ширина 30–240 высота 12–80]");
+                    return 2;
+                }
+                var frame = await app.PreviewAsync(width, height, CancellationToken.None);
+                foreach (string line in frame.Lines) Console.WriteLine(line);
+                return 0;
+            }
+            if (args.Contains("--control-center-info-json", StringComparer.OrdinalIgnoreCase))
+            {
+                var snapshot = await overview.ReadAsync(CancellationToken.None);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    schemaVersion = 1, version = Version, overview = snapshot,
+                    sections = Enum.GetValues<ControlSection>().Select(s => new { id = (int)s, title = ControlCatalog.Label(s) }),
+                    routes = catalog.Routes.Select(r => new { r.Id, section = (int)r.Section, r.Title, r.Description })
+                }, new JsonSerializerOptions { WriteIndented = true }));
+                return 0; // Частичные ошибки отображаются в overview.Parts, а не превращаются в ложные нули.
+            }
 
             using var cancellation = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
             Task expiry = Task.Run(() => firewall.RunExpiryAsync(cancellation.Token));
             EventHandler exit = (_, _) => firewall.TrySweep(exiting: true);
             AppDomain.CurrentDomain.ProcessExit += exit;
-            try { await app.RunAsync(cancellation.Token); }
+            try { if (legacy) await guardPanel.RunAsync(cancellation.Token); else await app.RunAsync(cancellation.Token); }
             finally
             {
                 cancellation.Cancel();
@@ -183,7 +216,7 @@ internal static class Program
     {
         Console.WriteLine("PortSentinel — интерактивный монитор сетевой активности Windows");
         Console.WriteLine();
-        Console.WriteLine("v0.6.1: диагностика правил, восстановление журнала и надёжность временных правил.");
+        Console.WriteLine("v0.7.0: единый Control Center, обзор, поиск и интерактивная таблица сети.");
         Console.WriteLine("Запуск без аргументов открывает полноэкранную панель.");
         Console.WriteLine();
         Console.WriteLine("Параметры:");
@@ -191,6 +224,9 @@ internal static class Program
         Console.WriteLine("  --check-update    Проверить обновления через GitHub Releases");
         Console.WriteLine("  --firewall-inspect-json  Снимок Windows Firewall (только чтение)");
         Console.WriteLine("  --firewall-health-json   Сверка журнала и Windows Firewall (без изменения правил)");
+        Console.WriteLine("  --control-center-preview [ширина высота]  Снимок интерфейса без интерактива");
+        Console.WriteLine("  --control-center-info-json  Обзор и каталог действий (JSON)");
+        Console.WriteLine("  --legacy-menu     Старые версионные меню");
         Console.WriteLine("  --no-animation    Отключить анимации");
         Console.WriteLine("  --help            Показать справку");
     }

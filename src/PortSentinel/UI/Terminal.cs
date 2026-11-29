@@ -6,13 +6,39 @@ internal sealed class Terminal
 {
     private static readonly string[] SpinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-    public Terminal(bool animationsEnabled)
+    public Terminal(bool animationsEnabled, bool monochrome = false)
     {
         AnimationsEnabled = animationsEnabled;
+        Monochrome = monochrome;
         TryEnableVirtualTerminal();
     }
 
     public bool AnimationsEnabled { get; }
+    public bool Monochrome { get; }
+    public int ViewportWidth => Math.Max(1, SafeWindowWidth());
+    public int ViewportHeight => Math.Max(1, SafeWindowHeight());
+
+    private ConsoleColor Ink(ConsoleColor color) => Monochrome
+        ? color == ConsoleColor.DarkGray ? ConsoleColor.Gray : ConsoleColor.White
+        : color;
+
+    private void SetColor(ConsoleColor color)
+    {
+        if (Console.IsOutputRedirected) return;
+        Console.ForegroundColor = Ink(color);
+        if (Monochrome) Console.BackgroundColor = ConsoleColor.Black;
+    }
+
+    private void ResetInk()
+    {
+        if (Console.IsOutputRedirected) return;
+        Console.ResetColor();
+        if (Monochrome)
+        {
+            Console.BackgroundColor = ConsoleColor.Black;
+            Console.ForegroundColor = ConsoleColor.White;
+        }
+    }
 
     public int Width => Math.Max(80, SafeWindowWidth());
 
@@ -20,22 +46,22 @@ internal sealed class Terminal
 
     public void Clear()
     {
-        Console.ResetColor();
-        Console.Clear();
+        ResetInk();
+        if (!Console.IsOutputRedirected) Console.Clear();
     }
 
     public void Write(string text, ConsoleColor color = ConsoleColor.Gray)
     {
-        Console.ForegroundColor = color;
+        SetColor(color);
         Console.Write(text);
-        Console.ResetColor();
+        ResetInk();
     }
 
     public void WriteLine(string text = "", ConsoleColor color = ConsoleColor.Gray)
     {
-        Console.ForegroundColor = color;
+        SetColor(color);
         Console.WriteLine(text);
-        Console.ResetColor();
+        ResetInk();
     }
 
     public void Rule(string? title = null)
@@ -92,20 +118,29 @@ internal sealed class Terminal
         int left = Console.CursorLeft;
         int top = Console.CursorTop;
         int frame = 0;
+        bool cursor = Console.CursorVisible;
         Console.CursorVisible = false;
-
-        while (!operation.IsCompleted)
+        try
+        {
+            while (!operation.IsCompleted)
+            {
+                SetCursorSafe(left, top);
+                Write($"{SpinnerFrames[frame++ % SpinnerFrames.Length]} ", ConsoleColor.Cyan);
+                Write(PadOrTrim(label, Math.Max(1, ViewportWidth - 8)), ConsoleColor.Gray);
+                await Task.Delay(70);
+            }
+            T result = await operation;
+            SetCursorSafe(left, top);
+            WriteLine("✔ " + PadOrTrim(label, Math.Max(1, ViewportWidth - 8)), ConsoleColor.Green);
+            return result;
+        }
+        catch
         {
             SetCursorSafe(left, top);
-            Write($"{SpinnerFrames[frame++ % SpinnerFrames.Length]} ", ConsoleColor.Cyan);
-            Write(PadOrTrim(label, Math.Max(10, Width - 8)), ConsoleColor.Gray);
-            await Task.Delay(70);
+            WriteLine("! " + PadOrTrim(label, Math.Max(1, ViewportWidth - 8)), ConsoleColor.Yellow);
+            throw;
         }
-
-        SetCursorSafe(left, top);
-        Write("✔ ", ConsoleColor.Green);
-        WriteLine(PadOrTrim(label, Math.Max(10, Width - 8)), ConsoleColor.Gray);
-        return await operation;
+        finally { Console.CursorVisible = cursor; }
     }
 
     public async Task RunIntroAsync()

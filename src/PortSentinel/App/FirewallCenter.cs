@@ -53,7 +53,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
     private Task<FirewallSnapshot> SnapshotAsync(CancellationToken token) =>
         terminal.RunWithSpinnerAsync("Чтение Windows Firewall", Task.Run(firewall.Inspect, token));
 
-    private async Task ShowInventoryAsync(CancellationToken token)
+    internal async Task ShowInventoryAsync(CancellationToken token)
     {
         var snapshot = await SnapshotAsync(token);
         terminal.Clear();
@@ -82,7 +82,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         }
     }
 
-    private async Task ShowCorrelationAsync(CancellationToken token)
+    internal async Task ShowCorrelationAsync(CancellationToken token)
     {
         var snapshot = await SnapshotAsync(token);
         var entries = await terminal.RunWithSpinnerAsync("Снимок сетевых соединений", network.CaptureAsync(token));
@@ -109,7 +109,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         }
     }
 
-    private async Task CreateAsync(CancellationToken token)
+    internal async Task CreateAsync(CancellationToken token)
     {
         terminal.Clear();
         terminal.Rule("НОВОЕ УПРАВЛЯЕМОЕ ПРАВИЛО");
@@ -154,7 +154,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         Message("Результат", result.Message, result.Success ? ConsoleColor.Green : ConsoleColor.Yellow);
     }
 
-    private async Task ShowJournalAsync(CancellationToken token)
+    internal async Task ShowJournalAsync(CancellationToken token)
     {
         var records = await terminal.RunWithSpinnerAsync("Чтение журнала", Task.Run(firewall.Journal, token));
         var selected = Choose("ЖУРНАЛ УПРАВЛЯЕМЫХ ПРАВИЛ", records,
@@ -181,7 +181,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         Message("Результат", result.Message, result.Success ? ConsoleColor.Green : ConsoleColor.Yellow);
     }
 
-    private async Task ShowHealthAsync(CancellationToken token)
+    internal async Task ShowHealthAsync(CancellationToken token)
     {
         var health = await terminal.RunWithSpinnerAsync("Диагностика правил и журнала", Task.Run(firewall.Diagnose, token));
         terminal.Clear();
@@ -221,7 +221,7 @@ internal sealed class FirewallCenter(Terminal terminal, ManagedFirewallService f
         }
     }
 
-    private async Task ExportAsync(CancellationToken token)
+    internal async Task ExportAsync(CancellationToken token)
     {
         var snapshot = await SnapshotAsync(token);
         string file = Path.Combine(reportsDirectory, $"firewall-inventory-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
