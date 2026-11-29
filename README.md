@@ -4,7 +4,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)](docs/COMPATIBILITY.md)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)](src/PortSentinel/PortSentinel.csproj)
-[![Version](https://img.shields.io/badge/version-0.6.0-00d4ff)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.6.1-00d4ff)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Полноэкранная Windows TUI для ETW telemetry, безопасного session control, SQLite archive и explainable network diagnostics.**
@@ -16,7 +16,15 @@
 > [!IMPORTANT]
 > PortSentinel — самостоятельный `portsentinel.exe`. Он не перехватывает packet payload, не расшифровывает TLS и не является malware scanner.
 
-## Что нового в 0.6.0 — Managed Firewall
+## Что нового в 0.6.1 — Firewall Reliability
+
+- диагностика фактического состояния собственных правил: совпадение, отсутствие, изменение, дубликат, неопределённость, незарегистрированное и повторно появившееся правило;
+- сверка незавершённых операций с Windows без повторного Add/Remove;
+- проверка структуры и обязательных полей существующего JSON-журнала; некорректная запись блокирует изменения, но доступна диагностика корректных записей;
+- одноразовые планы создания и отката сроком до 5 минут, проверка ревизии журнала при откате, повторная проверка локальной политики;
+- CLI `--firewall-health-json`, экспорт диагностики, регрессии и Windows COM-проверка TCP/UDP/Any и удаления истёкших правил.
+
+## 0.6.0 — Managed Firewall
 
 - Firewall Center в главном меню: профили Domain/Private/Public, состояние Windows Firewall, политики по умолчанию и поиск правил;
 - сопоставление сетевых соединений с потенциально применимыми правилами (не итоговое решение WFP);
@@ -132,7 +140,7 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 
 ## Быстрый старт ⚡
 
-1. Скачайте `PortSentinel-0.6.0-win-x64.zip` из Releases.
+1. Скачайте `PortSentinel-0.6.1-win-x64.zip` из Releases.
 2. Сверьте архив с `.sha256`.
 3. Полностью распакуйте ZIP в отдельную папку.
 4. Для kernel ETW запустите `portsentinel.exe` от администратора.
@@ -178,8 +186,9 @@ dotnet run --project src/PortSentinel/PortSentinel.csproj
 
 - `0.5.9` — стабилизация телеметрии, реестр сессий, проверяемые обновления и тесты;
 - `0.6.0` — read-only Firewall correlation и безопасные managed rules;
+- `0.6.1` — диагностика, восстановление журнала и надёжность управляемых правил;
 - `1.0.0` — стабильные schemas, подписанные релизы и backward compatibility.
 
 ---
 
-**PortSentinel 0.6.0** · Windows 10/11 x64 · .NET 8 · MIT
+**PortSentinel 0.6.1** · Windows 10/11 x64 · .NET 8 · MIT

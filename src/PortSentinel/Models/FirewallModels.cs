@@ -22,7 +22,8 @@ internal sealed record FirewallSnapshot(DateTimeOffset CapturedAt, FirewallProfi
     bool Elevated, int? ModifyState, IReadOnlyList<string> Warnings)
 {
     public bool Complete => Warnings.Count == 0;
-    public bool CanCreate => Elevated && Complete && ModifyState == 0;
+    public bool CanModify => Elevated && Complete && ModifyState == 0;
+    public bool CanCreate => CanModify && ActiveProfiles != 0 && Profiles.Count == 3;
 }
 
 internal sealed record FirewallCandidate(FirewallRule Rule, string Evidence, string Limitations);
@@ -39,9 +40,25 @@ internal sealed record FirewallPlan(Guid Id, FirewallRule Rule, DateTimeOffset C
     public string Confirmation => $"CREATE {Id:N}";
 }
 
-internal sealed record FirewallRollbackPlan(Guid Id, FirewallRule Rule, ManagedRuleState State)
+internal sealed record FirewallRollbackPlan(Guid Id, FirewallRule Rule, ManagedRuleState State,
+    Guid InstanceId, Guid Token, string Revision, DateTimeOffset ValidUntil)
 {
-    public string Confirmation => $"REMOVE {Id:N}";
+    public string Confirmation => $"REMOVE {Token:N}";
 }
 
 internal sealed record FirewallOperationResult(bool Success, string Message, ManagedFirewallRecord? Record = null);
+
+internal enum FirewallObservedState { Exact, Missing, Changed, Duplicate, Unknown, Unregistered, Reappeared }
+internal sealed record FirewallRuleHealth(Guid? Id, string Name, ManagedRuleState? JournalState,
+    FirewallObservedState Observed, bool Expired, string Detail);
+internal sealed record FirewallJournalScan(IReadOnlyList<ManagedFirewallRecord> Records,
+    IReadOnlyList<string> Errors, IReadOnlyList<string> TemporaryFiles)
+{
+    public bool Complete => Errors.Count == 0;
+}
+internal sealed record FirewallHealthReport(DateTimeOffset CapturedAt, FirewallSnapshot Snapshot,
+    FirewallJournalScan Journal, IReadOnlyList<FirewallRuleHealth> Rules, string Policy, string Maintenance)
+{
+    public bool Complete => Snapshot.Complete && Journal.Complete;
+}
+internal sealed record FirewallRecoveryResult(int Updated, int Deferred, IReadOnlyList<string> Messages);

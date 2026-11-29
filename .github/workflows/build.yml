@@ -19,8 +19,12 @@ permissions:
 
 jobs:
   build:
-    name: Windows x64
-    runs-on: windows-latest
+    name: Windows x64 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
@@ -62,17 +66,25 @@ jobs:
           if ((Get-Item artifacts/PortSentinel/portsentinel.exe).VersionInfo.FileVersion -ne "$version.0") { throw "File version mismatch" }
           if (!(Select-String -Path README.md -SimpleMatch "PortSentinel $version")) { throw "README version mismatch" }
 
+      - name: Verify portable firewall health CLI
+        shell: pwsh
+        run: |
+          $json = & ./artifacts/PortSentinel/portsentinel.exe --firewall-health-json
+          if ($LASTEXITCODE -ne 0) { throw "Firewall health CLI failed" }
+          $health = ($json -join "`n") | ConvertFrom-Json
+          if ($health.schemaVersion -ne 1 -or !$health.health.Complete -or $health.health.Snapshot.Profiles.Count -ne 3) { throw "Unexpected health report" }
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: test-results-${{ matrix.os }}
           path: tests/**/TestResults/*.trx
           if-no-files-found: warn
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PortSentinel-win-x64
+          name: PortSentinel-win-x64-${{ matrix.os }}
           path: artifacts/PortSentinel/
           if-no-files-found: error

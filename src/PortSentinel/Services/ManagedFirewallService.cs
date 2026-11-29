@@ -10,6 +10,8 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly object _gate = new();
     private FirewallPlan? _planned;
+    private FirewallRollbackPlan? _rollback;
+    private static readonly TimeSpan PlanValidity = TimeSpan.FromMinutes(5);
     private volatile string _maintenance = "Проверка временных правил ещё не выполнялась.";
 
     public string MaintenanceStatus => _maintenance;
@@ -58,12 +60,12 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
         // Неверное подтверждение/чужой plan не создаёт даже журнал.
         if (plan.InstanceId != _instance || confirmation != plan.Confirmation ||
             !IsManagedIdentity(plan.Rule, plan.Id) || !IsSafePlan(plan.Rule) ||
-            plan.CreatedAt > _clock.GetUtcNow() || plan.ExpiresAt <= _clock.GetUtcNow())
+            !IsCurrent(plan.CreatedAt, plan.ExpiresAt))
             return new(false, "План не подтверждён, просрочен или недопустим.");
 
         lock (_gate)
         {
-            if (_planned != plan) return new(false, "План изменён или уже использован.");
+            if (_planned != plan || !IsCurrent(plan.CreatedAt, plan.ExpiresAt)) return new(false, "План изменён, просрочен или уже использован.");
             _planned = null;
             using var operation = journal.Lock();
             if (journal.Read().Any(r => r.Id == plan.Id))
@@ -82,7 +84,10 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
                 backend.Create(plan.Rule);
                 FirewallSnapshot after = backend.Read();
                 FirewallRule[] matches = Named(after, plan.Rule.Name);
-                if (!after.Complete || matches.Length != 1 || !MatchesNewRule(plan.Rule, matches[0]))
+                if (!after.Complete)
+                    return Save(pending, ManagedRuleState.PendingCreate, "create-unverified",
+                        "Снимок неполный; ожидается повторная диагностика. Add не повторяется.", false);
+                if (matches.Length != 1 || !MatchesNewRule(plan.Rule, matches[0]))
                     return Save(pending, ManagedRuleState.Conflict, "create-conflict",
                         "Итог не подтверждён. Совпавшие или изменённые правила не удаляются автоматически.", false);
 
@@ -107,19 +112,23 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
                 ?? throw new InvalidOperationException("В журнале нет такого правила.");
             if (record.State == ManagedRuleState.Removed)
                 throw new InvalidOperationException("Правило уже отмечено удалённым.");
-            return new FirewallRollbackPlan(record.Id, record.Rule, record.State);
+            return _rollback = new FirewallRollbackPlan(record.Id, record.Rule, record.State,
+                _instance, Guid.NewGuid(), FirewallJournal.Revision(record), _clock.GetUtcNow() + PlanValidity);
         }
     }
 
     public FirewallOperationResult Rollback(FirewallRollbackPlan plan, string confirmation)
     {
-        if (confirmation != plan.Confirmation || !IsManagedIdentity(plan.Rule, plan.Id))
+        if (confirmation != plan.Confirmation || plan.InstanceId != _instance || !IsManagedIdentity(plan.Rule, plan.Id))
             return new(false, "Откат не подтверждён.");
         lock (_gate)
         {
+            if (_rollback != plan || _clock.GetUtcNow() >= plan.ValidUntil || _clock.GetUtcNow() < plan.ValidUntil - PlanValidity)
+                return new(false, "План отката изменён, просрочен или уже использован.");
+            _rollback = null;
             using var operation = journal.Lock();
             var record = journal.Read().SingleOrDefault(r => r.Id == plan.Id);
-            if (record is null || record.State != plan.State || !SameRule(record.Rule, plan.Rule))
+            if (record is null || FirewallJournal.Revision(record) != plan.Revision)
                 return new(false, "Журнал изменился после предварительного просмотра. Создайте новый план.");
             return Remove(record, "rollback");
         }
@@ -134,8 +143,8 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
         var matches = Named(snapshot, record.Rule.Name);
         if (matches.Length == 0)
             return Save(record, ManagedRuleState.Removed, reason + "-absent", "Правило отсутствует; системных изменений нет.", true);
-        if (!snapshot.Elevated)
-            return Save(record, record.State, reason + "-deferred", "Требуются права администратора.", false);
+        if (!snapshot.CanModify)
+            return Save(record, record.State, reason + "-deferred", PolicyStatus(snapshot), false);
         if (matches.Length != 1 || !(record.Verified
                 ? SameRule(record.Rule, matches[0])
                 : MatchesNewRule(record.Rule, matches[0])))
@@ -158,6 +167,108 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
         catch (Exception ex)
         {
             return Save(pending, ManagedRuleState.PendingRemove, reason + "-interrupted", ex.Message, false);
+        }
+    }
+
+    private bool IsCurrent(DateTimeOffset created, DateTimeOffset? expires)
+    {
+        var now = _clock.GetUtcNow();
+        return created <= now && now - created < PlanValidity && (!expires.HasValue || expires > now);
+    }
+
+    internal static string PolicyStatus(FirewallSnapshot snapshot) =>
+        !snapshot.Complete ? "Неполная инвентаризация; запись запрещена." :
+        !snapshot.Elevated ? "Требуются права администратора." :
+        snapshot.ModifyState switch
+        {
+            0 => "Локальные изменения разрешены; проверяются профили и принадлежность правил.",
+            1 => "Групповая политика переопределяет локальные правила; запись запрещена.",
+            2 => "Входящий трафик ограничен политикой; изменения консервативно запрещены.",
+            _ => "Состояние локальной политики неизвестно; запись запрещена."
+        };
+
+    public FirewallHealthReport Diagnose()
+    {
+        lock (_gate)
+        {
+            FirewallSnapshot snapshot;
+            FirewallJournalScan scan;
+            try
+            {
+                using var operation = journal.Lock();
+                scan = journal.Scan();
+                snapshot = backend.Read();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                scan = new([], [$"Журнал занят или недоступен: {ex.Message}"], []);
+                snapshot = backend.Read();
+            }
+            var now = _clock.GetUtcNow();
+            var rows = scan.Records.Select(r => Observe(r, snapshot, now)).ToList();
+            var known = scan.Records.Select(r => r.Rule.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var rule in snapshot.Rules.Where(r => IsManagedIdentity(r) && !known.Contains(r.Name)))
+                rows.Add(new(null, rule.Name, null, scan.Complete ? FirewallObservedState.Unregistered : FirewallObservedState.Unknown,
+                    false, "Нет подтверждённой записи в журнале; управление запрещено."));
+            return new(now, snapshot, scan, rows, PolicyStatus(snapshot), MaintenanceStatus);
+        }
+    }
+
+    private static FirewallRuleHealth Observe(ManagedFirewallRecord record, FirewallSnapshot snapshot, DateTimeOffset now)
+    {
+        var matches = Named(snapshot, record.Rule.Name);
+        var status = !snapshot.Complete ? FirewallObservedState.Unknown :
+            matches.Length == 0 ? FirewallObservedState.Missing :
+            matches.Length > 1 ? FirewallObservedState.Duplicate :
+            record.State == ManagedRuleState.Removed ? FirewallObservedState.Reappeared :
+            (record.Verified ? SameRule(record.Rule, matches[0]) : MatchesNewRule(record.Rule, matches[0]))
+                ? FirewallObservedState.Exact : FirewallObservedState.Changed;
+        string detail = status switch
+        {
+            FirewallObservedState.Exact => "Наблюдаемые параметры совпадают.",
+            FirewallObservedState.Missing => "Правило отсутствует в полном снимке.",
+            FirewallObservedState.Duplicate => "Несколько правил с одинаковым именем; управление запрещено.",
+            FirewallObservedState.Changed => "Параметры отличаются; управление запрещено.",
+            FirewallObservedState.Reappeared => "Имя появилось после удаления; управление запрещено.",
+            _ => "Неполный снимок; вывод невозможен."
+        };
+        return new(record.Id, record.Rule.Name, record.State, status,
+            record.State != ManagedRuleState.Removed && record.ExpiresAt <= now, detail);
+    }
+
+    /// <summary>Восстановление только метаданных незавершённых операций. Никогда не вызывает Add/Remove.</summary>
+    public FirewallRecoveryResult ReconcilePending()
+    {
+        lock (_gate)
+        {
+            using var operation = journal.Lock();
+            var records = journal.Read();
+            var snapshot = backend.Read();
+            var now = _clock.GetUtcNow();
+            int updated = 0, deferred = 0;
+            var messages = new List<string>();
+            foreach (var record in records.Where(r => r.State is ManagedRuleState.PendingCreate or ManagedRuleState.PendingRemove))
+            {
+                var health = Observe(record, snapshot, now);
+                if (health.Observed == FirewallObservedState.Missing)
+                {
+                    Save(record, ManagedRuleState.Removed, "recover-absent", "Полный снимок подтверждает отсутствие; Add/Remove не вызваны.", true);
+                    updated++;
+                }
+                else if (health.Observed == FirewallObservedState.Exact && record.State == ManagedRuleState.PendingCreate)
+                {
+                    var actual = Named(snapshot, record.Rule.Name).Single();
+                    Save(record with { Rule = actual, Verified = true }, ManagedRuleState.Applied, "recover-present",
+                        "Подтверждённый intent совпал с наблюдаемым правилом; Add не повторён.", true);
+                    updated++;
+                }
+                else
+                {
+                    deferred++;
+                    messages.Add($"{record.Id:N}: {health.Detail} Требуется проверка.");
+                }
+            }
+            return new(updated, deferred, messages);
         }
     }
 
@@ -208,20 +319,25 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
 
     private static void EnsureCreateAllowed(FirewallSnapshot snapshot, FirewallProfiles profiles)
     {
-        if (!snapshot.CanCreate || snapshot.ActiveProfiles == 0 || snapshot.Profiles.Count != 3 ||
+        if (!snapshot.CanCreate ||
             snapshot.Profiles.Any(p => profiles.HasFlag(p.Profile) && !p.Enabled))
             throw new InvalidOperationException("Для создания нужны права администратора, полная инвентаризация, разрешение локальной политики и включённые выбранные профили.");
     }
 
-    private static bool IsSafePlan(FirewallRule r) =>
-        Path.IsPathFullyQualified(r.Application) && !r.Application.StartsWith(@"\\", StringComparison.Ordinal) &&
+    private static bool IsSafePlan(FirewallRule r) => IsStoredRule(r) && File.Exists(r.Application) && r.Additional == "";
+
+    // Проверка формы записи, не требует существования EXE для отката удалённой программы.
+    internal static bool IsStoredRule(FirewallRule r) =>
+        !string.IsNullOrWhiteSpace(r.Application) && Path.IsPathFullyQualified(r.Application) &&
+        !r.Application.StartsWith(@"\\", StringComparison.Ordinal) &&
         !r.Application.Any(c => char.IsControl(c) || c is '*' or '?' or '"' or '%') &&
-        string.Equals(Path.GetExtension(r.Application), ".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(r.Application) &&
+        string.Equals(Path.GetExtension(r.Application), ".exe", StringComparison.OrdinalIgnoreCase) &&
         Enum.IsDefined(r.Direction) && Enum.IsDefined(r.Action) && (int)r.Profiles is >= 1 and <= 7 &&
         r.Protocol is 6 or 17 or 256 && ValidPort(r.LocalPorts) && ValidPort(r.RemotePorts) &&
         (r.Protocol != 256 || (r.LocalPorts == "*" && r.RemotePorts == "*")) &&
         r.Enabled && r.Service == "" && r.LocalAddresses == "*" && r.RemoteAddresses == "*" &&
-        r.InterfaceTypes == "All" && r.Interfaces == "" && !r.EdgeTraversal && r.Additional == "";
+        string.Equals(r.InterfaceTypes, "All", StringComparison.OrdinalIgnoreCase) &&
+        r.Interfaces == "" && !r.EdgeTraversal && r.Additional is not null;
 
     private static string ValidatePort(string value)
     {
@@ -237,7 +353,7 @@ internal sealed class ManagedFirewallService(IFirewallBackend backend, FirewallJ
     private static string Marker(Guid id) => "PortSentinel:managed:v1:" + id.ToString("N");
 
     internal static bool IsManagedIdentity(FirewallRule rule, Guid? expected = null) =>
-        rule.Name.StartsWith(Prefix, StringComparison.Ordinal) &&
+        rule.Name is not null && rule.Name.StartsWith(Prefix, StringComparison.Ordinal) &&
         Guid.TryParseExact(rule.Name[Prefix.Length..], "N", out Guid id) && id != Guid.Empty &&
         (expected is null || expected.Value == id) && rule.Name == Name(id) &&
         rule.Group == Group && rule.Description == Marker(id);
