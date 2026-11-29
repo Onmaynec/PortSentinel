@@ -12,17 +12,21 @@ internal static class ControlLayout
         int usable = Math.Max(1, width - 1), rows = Math.Max(1, height - 1);
         if (width < 30 || height < 12)
             return (WorkspaceFrame.Create(width, height, ["PORTSENTINEL", "Увеличьте окно до 30×12", "Q / Esc — выход"]), 1);
-        var lines = new List<string> { $"PORTSENTINEL  /  {version}  /  CONTROL CENTER" };
+        bool compact = usable < 55;
+        var lines = new List<string> { compact ? $"PORTSENTINEL / {version}" : $"PORTSENTINEL  /  {version}  /  CONTROL CENTER" };
+        string[] shortLabels = ["Обз", "Сеть", "Сесс", "ETW", "Арх", "Анал", "FW", "Сист"];
         string nav = "";
         foreach (var item in Enum.GetValues<ControlSection>())
         {
-            string label = $"{(int)item} {ControlCatalog.Label(item)}";
+            string label = $"{(int)item} {(compact ? shortLabels[(int)item] : ControlCatalog.Label(item))}";
             if (item == section && query is null) label = "[" + label + "]";
-            if (nav.Length > 0 && nav.Length + label.Length + 3 > usable) { lines.Add(nav); nav = ""; }
-            nav += (nav.Length == 0 ? "" : " · ") + label;
+            string separator = compact ? " " : " · ";
+            if (nav.Length > 0 && (nav.Length + label.Length + separator.Length > usable || compact && (int)item == 4))
+            { lines.Add(nav); nav = ""; }
+            nav += (nav.Length == 0 ? "" : separator) + label;
         }
         if (nav.Length > 0) lines.Add(nav);
-        lines.Add(new string('─', usable));
+        if (!compact || height >= 16) lines.Add(new string('─', usable));
         if (query is not null)
             lines.Add($"ПОИСК ПО ВСЕМ ДЕЙСТВИЯМ: {query}_");
         else if (section == ControlSection.Overview)
@@ -30,13 +34,16 @@ internal static class ControlLayout
             lines.Add(status ?? (overview is null ? "Обзор ещё не загружен" : $"СНИМОК  {overview.CapturedAt:HH:mm:ss}  {(overview.Complete ? "готов" : "есть ограничения")}"));
             if (overview is not null)
             {
-                int slots = Math.Max(0, rows - lines.Count - 5);
-                foreach (var part in overview.Parts.Take(slots))
-                    lines.Add($"{(part.Error is null ? " " : "!")} {part.Name,-11} {part.Summary}{(part.Error is null ? "" : " · " + part.Error)}");
-                if (slots < overview.Parts.Count && slots > 1)
-                    lines[^1] = $"  Ещё {overview.Parts.Count - slots + 1} показателей · увеличьте высоту окна";
+                int slots = Math.Max(0, rows - lines.Count - (compact ? 4 : 5));
+                int shown = Math.Min(overview.Parts.Count, slots);
+                foreach (var part in overview.Parts.Take(shown))
+                    lines.Add(compact
+                        ? $"{(part.Error is null ? " " : "!")}{part.Name}: {part.Summary}"
+                        : $"{(part.Error is null ? " " : "!")} {part.Name,-11} {part.Summary}{(part.Error is null ? "" : " · " + part.Error)}");
+                if (shown < overview.Parts.Count && shown > 1 && !compact)
+                    lines[^1] = $"  Ещё {overview.Parts.Count - shown + 1} показателей · увеличьте высоту окна";
             }
-            if (rows - lines.Count > 4) lines.Add("БЫСТРЫЙ ДОСТУП");
+            if (!compact && rows - lines.Count > 4) lines.Add("БЫСТРЫЙ ДОСТУП");
         }
         else
             lines.Add($"{ControlCatalog.Label(section).ToUpperInvariant()}  /  {selection.Items.Count} действий");
@@ -52,8 +59,12 @@ internal static class ControlLayout
         if (selection.Items.Count == 0) lines.Add("  Нет совпадений");
         while (lines.Count < rows - 3) lines.Add("");
         lines.Add($"  {selection.Index + (selection.Items.Count > 0 ? 1 : 0)}/{selection.Items.Count} · стр. {start / pageSize + 1}/{selection.Pages(pageSize)}");
-        lines.Add(query is null ? "←/→ 0–7 разделы · ↑/↓ выбор · Enter" : "Введите запрос · ↑/↓ выбор · Enter открыть");
-        lines.Add(query is null ? "Ctrl+K поиск · R обзор · PgUp/PgDn · Q/Esc" : "Esc отмена · Backspace/Delete · PgUp/PgDn");
+        lines.Add(query is null
+            ? compact ? "←→ 0–7 · ↑↓ · Enter" : "←/→ 0–7 разделы · ↑/↓ выбор · Enter"
+            : compact ? "Ввод · ↑↓ · Enter открыть" : "Введите запрос · ↑/↓ выбор · Enter открыть");
+        lines.Add(query is null
+            ? compact ? "Ctrl+K · R · PgUp/Dn · Q/Esc" : "Ctrl+K поиск · R обзор · PgUp/PgDn · Q/Esc"
+            : compact ? "Esc · Backspace/Delete · PgUp" : "Esc отмена · Backspace/Delete · PgUp/PgDn");
         return (WorkspaceFrame.Create(width, height, lines), pageSize);
     }
 }

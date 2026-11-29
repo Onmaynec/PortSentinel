@@ -432,7 +432,7 @@ public sealed class FirewallTests : IDisposable
         var plan = Plan();
         var attempts = await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(_ => Task.Run(() => _service.Apply(plan, plan.Confirmation))));
-        Assert.Single(attempts.Where(r => r.Success));
+        Assert.Single(attempts, r => r.Success);
         Assert.Equal(1, _backend.CreateCalls);
         Assert.Single(_service.Journal());
     }

@@ -122,6 +122,21 @@ public sealed class ControlCenterTests
     }
 
     [Fact]
+    public void CompactOverviewKeepsNetworkAndEtwVisibleAtMinimumSize()
+    {
+        var selection = new WorkspaceSelection<ControlRoute>(r => r.Id);
+        selection.Replace([Route("network.all", ControlSection.Network, "Сетевые соединения")]);
+        var overview = new ControlOverview(DateTimeOffset.Now,
+            [new("Сеть", "Записей 10"), new("ETW", "Активных 2"), new("Firewall", "Правил 12"),
+             new("Сессии", "Архив пуст"), new("Телеметрия", "Архив пуст")]);
+        var frame = ControlLayout.Build(30, 12, "0.7.0", ControlSection.Overview, overview, selection).Frame;
+        Assert.Contains(frame.Lines, l => l.Contains("Записей 10"));
+        Assert.Contains(frame.Lines, l => l.Contains("Активных 2"));
+        Assert.Contains(frame.Lines, l => l.Contains("Ctrl+K"));
+        Assert.Contains(frame.Lines, l => l.Contains("Сетевые соединения"));
+    }
+
+    [Fact]
     public void EmptySearchAndTinyViewportAreSafe()
     {
         var selection = new WorkspaceSelection<ControlRoute>(r => r.Id);
