@@ -4,19 +4,31 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)](docs/COMPATIBILITY.md)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)](src/PortSentinel/PortSentinel.csproj)
-[![Version](https://img.shields.io/badge/version-0.5.9-00d4ff)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.6.0-00d4ff)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Полноэкранная Windows TUI для ETW telemetry, безопасного session control, SQLite archive и explainable network diagnostics.**
 
-[English](docs/README_EN.md) · [Интерфейс](docs/INTERFACE.md) · [Архитектура](docs/ARCHITECTURE.md) · [Обновления](docs/UPDATES.md) · [Roadmap](docs/ROADMAP.md)
+[English](docs/README_EN.md) · [Firewall Center](docs/FIREWALL.md) · [Интерфейс](docs/INTERFACE.md) · [Архитектура](docs/ARCHITECTURE.md) · [Обновления](docs/UPDATES.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
 > [!IMPORTANT]
 > PortSentinel — самостоятельный `portsentinel.exe`. Он не перехватывает packet payload, не расшифровывает TLS и не является malware scanner.
 
-## Что нового в 0.5.9 — Telemetry Stabilization
+## Что нового в 0.6.0 — Managed Firewall
+
+- Firewall Center в главном меню: профили Domain/Private/Public, состояние Windows Firewall, политики по умолчанию и поиск правил;
+- сопоставление сетевых соединений с потенциально применимыми правилами (не итоговое решение WFP);
+- создание Allow/Block только для конкретного локального EXE с явно выбранными профилями, направлением и протоколом;
+- dry run, подтверждение Y, уникальный ID, журнал намерения до операции и проверка результата;
+- откат исключительно неизменённых собственных правил с подтверждённой записью в журнале;
+- временные правила: очистка каждые 15 секунд при работе приложения, при штатном выходе и при следующем запуске;
+- read-only CLI `--firewall-inspect-json` и экспорт JSON.
+
+**Важно:** для создания/удаления нужны права администратора; брандмауэр не отключается, глобальные политики и сторонние правила не изменяются. Временное правило может остаться после аварии до следующего запущенного и уполномоченного экземпляра PortSentinel. Подробности — [Firewall Center](docs/FIREWALL.md).
+
+## Стабилизация телеметрии (0.5.9)
 
 - ограничение памяти ETW: по умолчанию 5000 событий, переменная `PORTSENTINEL_EVENT_LIMIT` (1–100 000);
 - счётчики полученных, сохранённых, отброшенных событий и потерь ETW, когда доступны;
@@ -31,6 +43,7 @@
 
 | Модуль | Что делает |
 |---|---|
+| 🛡️ Firewall Center | Инвентаризация, корреляция, создание и откат собственных правил |
 | 🛡️ ETW Session Guard | Проверяет logger sessions и защищает foreign sessions от изменений |
 | 📦 Installer Watch | Сравнивает baseline и watch во время ручной установки программы |
 | 📜 Timeline Explorer | Постранично открывает крупные captures через SQLite |
@@ -44,6 +57,15 @@
 | 🧹 Retention Center | Выполняет preview и безопасную очистку старого archive |
 | 🎯 Baseline & Rules | Показывает deviations, evidence и limitations |
 | 🔄 Update Center | Проверяет GitHub Releases и SHA-256 |
+
+## Firewall Center
+
+Откройте пункт **5** в главном меню. Просмотр правил и JSON-экспорт не требуют изменения системы. Для создания выберите локальный EXE, действие, направление, профиль, протокол и срок. Прочитайте полный план и подтвердите `Y`.
+Журнал хранит историю и ожидаемые параметры; команда отката повторно проверяет существующее правило и отказывается от удаления при конфликте.
+
+```powershell
+.\portsentinel.exe --firewall-inspect-json
+```
 
 ## ETW Session Guard
 
@@ -110,7 +132,7 @@ PortSentinel не собирает и не сохраняет packet payload, HT
 
 ## Быстрый старт ⚡
 
-1. Скачайте `PortSentinel-0.5.9-win-x64.zip` из Releases.
+1. Скачайте `PortSentinel-0.6.0-win-x64.zip` из Releases.
 2. Сверьте архив с `.sha256`.
 3. Полностью распакуйте ZIP в отдельную папку.
 4. Для kernel ETW запустите `portsentinel.exe` от администратора.
@@ -160,4 +182,4 @@ dotnet run --project src/PortSentinel/PortSentinel.csproj
 
 ---
 
-**PortSentinel 0.5.9** · Windows 10/11 x64 · .NET 8 · MIT
+**PortSentinel 0.6.0** · Windows 10/11 x64 · .NET 8 · MIT

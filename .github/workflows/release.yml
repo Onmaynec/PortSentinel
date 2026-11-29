@@ -36,7 +36,9 @@ jobs:
           "tag=v$version" >> $env:GITHUB_OUTPUT
 
       - name: Regression tests
-        run: dotnet test PortSentinel.sln --configuration Release
+        env:
+          PORTSENTINEL_FIREWALL_SMOKE: "1"
+        run: dotnet test PortSentinel.sln --configuration Release --logger "console;verbosity=detailed"
 
       - name: Publish portable single-file EXE
         shell: pwsh

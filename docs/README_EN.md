@@ -4,6 +4,16 @@
 
 PortSentinel 0.5.9 stabilizes the ETW Session Guard that inventories active logger session names, separates PortSentinel-owned sessions from foreign sessions, records guarded-capture diagnostics, and provides explicitly confirmed cleanup for registered orphan sessions only.
 
+## 0.6.0 — Managed Firewall
+
+- read-only Windows Defender Firewall inventory, profiles, default policies and connection correlation;
+- explicit, application-scoped managed Allow/Block rules with preview, confirmation and journal;
+- rollback only when registered rule identity and observed settings still match;
+- temporary rules are checked while PortSentinel runs and at startup/normal exit; they may remain after a crash until cleanup;
+- `--firewall-inspect-json` read-only output.
+
+See [Firewall Center](FIREWALL.md). Correlation is not a definitive WFP decision.
+
 ## 0.5.9 highlights
 
 - bounded event buffer and explicit loss counters;
@@ -44,6 +54,6 @@ PortSentinel does not capture or store packet payloads, HTTP bodies, cookies, cr
 
 ## Start
 
-Download `PortSentinel-0.5.9-win-x64.zip`, verify its `.sha256` file, extract it to a writable directory, and run `portsentinel.exe` as administrator for kernel ETW capture.
+Download `PortSentinel-0.6.0-win-x64.zip`, verify its `.sha256` file, extract it to a writable directory, and run `portsentinel.exe` as administrator for kernel ETW capture.
 
 The Russian [`README.md`](../README.md) is the primary project documentation.

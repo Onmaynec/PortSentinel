@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using PortSentinel.App;
 using PortSentinel.Services;
 using PortSentinel.UI;
@@ -33,6 +34,13 @@ internal static class Program
             return 0;
         }
 
+        if (args.Contains("--firewall-inspect-json", StringComparer.OrdinalIgnoreCase))
+        {
+            var snapshot = new WindowsFirewallBackend().Read();
+            Console.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, snapshot }, new JsonSerializerOptions { WriteIndented = true }));
+            return snapshot.Complete ? 0 : 1;
+        }
+
         var terminal = new Terminal(animationsEnabled);
         var updater = new GitHubUpdateService("Onmaynec", "PortSentinel", Version);
 
@@ -54,7 +62,7 @@ internal static class Program
 
         try
         {
-            Console.Title = $"PortSentinel {Version} — Telemetry Stabilization";
+            Console.Title = $"PortSentinel {Version} — Managed Firewall";
             var network = new NetworkSnapshotService();
             var store = new SessionStore();
             var dns = new DnsCorrelationService();
@@ -121,16 +129,29 @@ internal static class Program
                 new InstallerWatchService(store.ReportsDirectory),
                 v56Panel);
             var sessionGuard = new EtwSessionGuardService(store.ReportsDirectory);
+            var firewall = new ManagedFirewallService(new WindowsFirewallBackend(),
+                new FirewallJournal(Path.Combine(Path.GetDirectoryName(store.DatabasePath)!, "firewall-journal")));
             var app = new PortSentinelV58App(
                 terminal,
                 new GuardedEtwCaptureService(etw, sessionGuard),
                 sessionGuard,
                 archive,
-                v57Panel);
+                v57Panel,
+                new FirewallCenter(terminal, firewall, network, store.ReportsDirectory));
 
             using var cancellation = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
-            await app.RunAsync(cancellation.Token);
+            Task expiry = Task.Run(() => firewall.RunExpiryAsync(cancellation.Token));
+            EventHandler exit = (_, _) => firewall.TrySweep(exiting: true);
+            AppDomain.CurrentDomain.ProcessExit += exit;
+            try { await app.RunAsync(cancellation.Token); }
+            finally
+            {
+                cancellation.Cancel();
+                await expiry;
+                firewall.TrySweep(exiting: true);
+                AppDomain.CurrentDomain.ProcessExit -= exit;
+            }
             return 0;
         }
         catch (OperationCanceledException)
@@ -153,12 +174,13 @@ internal static class Program
     {
         Console.WriteLine("PortSentinel — интерактивный монитор сетевой активности Windows");
         Console.WriteLine();
-        Console.WriteLine("v0.5.9: ограниченный ETW-захват, реестр сессий и проверяемое обновление.");
+        Console.WriteLine("v0.6.0: Firewall Center, собственные правила, предварительный план и откат.");
         Console.WriteLine("Запуск без аргументов открывает полноэкранную панель.");
         Console.WriteLine();
         Console.WriteLine("Параметры:");
         Console.WriteLine("  --version         Показать версию");
         Console.WriteLine("  --check-update    Проверить обновления через GitHub Releases");
+        Console.WriteLine("  --firewall-inspect-json  Снимок Windows Firewall (только чтение)");
         Console.WriteLine("  --no-animation    Отключить анимации");
         Console.WriteLine("  --help            Показать справку");
     }

@@ -11,6 +11,7 @@ internal sealed class PortSentinelV58App
     private readonly EtwSessionGuardService _sessionGuard;
     private readonly TelemetryArchiveService _archive;
     private readonly PortSentinelV57App _installerWatch;
+    private readonly FirewallCenter _firewall;
     private int _selected;
 
     private static readonly MenuItem[] Menu =
@@ -19,6 +20,7 @@ internal sealed class PortSentinelV58App
         new("2", "SESSION INVENTORY", "Active ETW names and ownership boundary", ConsoleColor.Green),
         new("3", "OWNED CLEANUP", "Dry-run cleanup of registered orphan sessions", ConsoleColor.Magenta),
         new("4", "INSTALLER WATCH", "Baseline/watch workflow v0.5.7", ConsoleColor.Yellow),
+        new("5", "FIREWALL CENTER", "Политики, собственные правила и журнал", ConsoleColor.Cyan),
         new("0", "EXIT", "Безопасно закрыть PortSentinel", ConsoleColor.Red)
     ];
 
@@ -27,13 +29,14 @@ internal sealed class PortSentinelV58App
         GuardedEtwCaptureService guardedCapture,
         EtwSessionGuardService sessionGuard,
         TelemetryArchiveService archive,
-        PortSentinelV57App installerWatch)
+        PortSentinelV57App installerWatch, FirewallCenter firewall)
     {
         _terminal = terminal;
         _guardedCapture = guardedCapture;
         _sessionGuard = sessionGuard;
         _archive = archive;
         _installerWatch = installerWatch;
+        _firewall = firewall;
     }
 
     public async Task RunAsync(CancellationToken token)
@@ -70,7 +73,7 @@ internal sealed class PortSentinelV58App
     {
         _terminal.Clear();
         AsciiLogo.Draw(_terminal);
-        _terminal.WriteLine($"  v{Program.Version}  •  ETW SESSION GUARD", ConsoleColor.DarkGray);
+        _terminal.WriteLine($"  v{Program.Version}  •  MANAGED FIREWALL • ETW", ConsoleColor.DarkGray);
         _terminal.Rule("PORTSENTINEL CONTROL NODE");
 
         foreach ((MenuItem item, int index) in Menu.Select((item, index) => (item, index)))
@@ -93,6 +96,7 @@ internal sealed class PortSentinelV58App
         "2" => InventoryAsync(token),
         "3" => CleanupAsync(token),
         "4" => _installerWatch.RunAsync(token),
+        "5" => _firewall.RunAsync(token),
         _ => Task.CompletedTask
     };
 
